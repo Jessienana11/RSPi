@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { DefaultToolCard, type ToolCardProps } from "./default-tool-card";
-import { DispatchCard, InspectCard, McpCard, PlanCard, ViewCard } from "./domain-tool-cards";
+import { ChecklistToolCard, DispatchCard, InspectCard, McpCard, ViewCard } from "./domain-tool-cards";
 
 export type { ToolCardProps };
 export type ToolCardMatcher = string | RegExp | ((toolName: string) => boolean);
@@ -9,7 +9,7 @@ const entries: Array<{ matcher: ToolCardMatcher; renderer: ComponentType<ToolCar
   { matcher: "geo_view", renderer: ViewCard },
   { matcher: "geo_inspect", renderer: InspectCard },
   { matcher: "dispatch", renderer: DispatchCard },
-  { matcher: /^plan_/, renderer: PlanCard },
+  { matcher: "update_plan", renderer: ChecklistToolCard },
   { matcher: /^mcp__/, renderer: McpCard },
 ];
 

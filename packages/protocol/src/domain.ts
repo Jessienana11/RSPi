@@ -21,17 +21,21 @@ export interface GeoAsset {
   notes?: string;
 }
 
-export interface PlanStep {
-  id: string; title: string; executor: string; dependsOn: string[];
-  inputs?: string[]; tools?: string[];
-  status: "pending" | "running" | "done" | "failed" | "skipped";
-  result?: { summary: string; assets: string[]; verified?: boolean };
-  metrics?: { startedAt?: string; endedAt?: string; model?: string; tokens?: number };
-}
+export type CollaborationMode = "default" | "plan";
 
-export interface Plan {
-  implicit?: boolean; taskId: string; goal: string;
-  status: "draft" | "approved" | "running" | "done" | "failed" | "cancelled";
-  inputs: string[]; steps: PlanStep[];
-  revisions: Array<{ at: string; reason: string; diff: string }>;
+export type ChecklistStepStatus = "pending" | "in_progress" | "completed";
+export interface ChecklistStep { step: string; status: ChecklistStepStatus; }
+export interface ChecklistState { explanation?: string; plan: ChecklistStep[]; }
+
+export interface UserInputOption { label: string; description: string; }
+export interface UserInputQuestion {
+  id: string; header: string; question: string;
+  options: UserInputOption[]; isOther?: boolean;
 }
+export interface UserInputRequestPayload { kind: "rspi-user-input"; questions: UserInputQuestion[]; }
+export interface UserInputResponsePayload { answers: Record<string, { answers: string[] }>; }
+
+export interface ProposedPlanRecord { text: string; messageEntryId?: string; }
+
+export type TaskStatus = "running" | "done" | "failed";
+export interface TaskRecord { taskId: string; goal: string; status: TaskStatus; }

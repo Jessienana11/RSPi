@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { JsonAgentSessionEvent, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcSessionState, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { PermissionMode, SessionState, SlashCommandItem, WorkspaceChange, WsClientMessage, WsServerMessage } from "@rspi/protocol";
+import type { CollaborationMode, PermissionMode, SessionState, SlashCommandItem, WorkspaceChange, WsClientMessage, WsServerMessage } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { sanitizeSessionTitle } from "./auto-title.js";
 import { dialogFinished, dialogOpening } from "./dialog-lifecycle.js";
@@ -20,20 +20,21 @@ const validReply = (req: Dialog, res: RpcExtensionUIResponse) =>
     : "value" in res && typeof res.value === "string" && (req.method !== "select" || req.options.includes(res.value));
 
 async function readInitialMeta(sessionFile: string) {
-  let permissionMode: PermissionMode = "default", hasName = false, hasUserMessage = false;
+  let permissionMode: PermissionMode = "default", collaborationMode: CollaborationMode = "default", hasName = false, hasUserMessage = false;
   const fh = await open(sessionFile, "r").catch(() => undefined);
-  if (!fh) return { permissionMode, hasName, hasUserMessage };
+  if (!fh) return { permissionMode, collaborationMode, hasName, hasUserMessage };
   const s = fh.createReadStream({ autoClose: false }), rl = createInterface({ input: s, crlfDelay: Infinity });
   try {
     for await (const line of rl) {
-      if (!line.trim() || (!line.includes('"rspi-permission"') && !line.includes('"session_info"') && !line.includes('"role":"user"') && !line.includes('"role": "user"'))) continue;
+      if (!line.trim() || (!line.includes('"rspi-permission"') && !line.includes('"rspi-mode"') && !line.includes('"session_info"') && !line.includes('"role":"user"') && !line.includes('"role": "user"'))) continue;
       const e = JSON.parse(line) as { type?: string; customType?: string; name?: unknown; data?: { mode?: unknown }; message?: { role?: unknown } };
       if (e.type === "custom" && e.customType === "rspi-permission" && (e.data?.mode === "yolo" || e.data?.mode === "default")) permissionMode = e.data.mode;
+      else if (e.type === "custom" && e.customType === "rspi-mode" && (e.data?.mode === "plan" || e.data?.mode === "default")) collaborationMode = e.data.mode;
       else if (e.type === "session_info") hasName = typeof e.name === "string" && e.name.trim().length > 0;
       else if (e.type === "message" && e.message?.role === "user") hasUserMessage = true;
     }
   } catch {} finally { rl.close(); s.destroy(); await fh.close(); }
-  return { permissionMode, hasName, hasUserMessage };
+  return { permissionMode, collaborationMode, hasName, hasUserMessage };
 }
 
 interface Slot { seq: number; frame: EventFrame; jsonStr: string; replayStr?: string }
@@ -50,7 +51,7 @@ export class LiveSession {
   private idleTimer?: NodeJS.Timeout; private reclaimOnIdle = false; private ready = false;
   private finishStartup?: () => void; private commands = 0; private compacting = false;
   private settled = 0; private metricsVer = 0; private agentRunning = false;
-  private current: SessionState = { status: "idle", pendingUiCount: 0, permissionMode: "default" };
+  private current: SessionState = { status: "idle", pendingUiCount: 0, permissionMode: "default", collaborationMode: "default" };
   private autoTitleEligible = false; private autoTitleCtrl?: AbortController;
   private cmdChain: Promise<unknown> = Promise.resolve();
   private pendingDelta?: { contentIndex: number; delta: string; template: JsonAgentSessionEvent };
@@ -79,7 +80,9 @@ export class LiveSession {
   private setRunning(running: boolean) { this.agentRunning = running; const status = running || this.activeTasks.size ? "running" : "idle"; if (this.current.status !== status) this.patchState({ status }); }
 
   async start() {
-    const metaP = this.target.permissionMode !== undefined ? Promise.resolve({ permissionMode: this.target.permissionMode, hasName: Boolean(this.target.name), hasUserMessage: Boolean(this.target.hasUserMessage) }) : readInitialMeta(this.target.sessionFile);
+    const metaP = this.target.permissionMode !== undefined && this.target.collaborationMode !== undefined
+      ? Promise.resolve({ permissionMode: this.target.permissionMode, collaborationMode: this.target.collaborationMode, hasName: Boolean(this.target.name), hasUserMessage: Boolean(this.target.hasUserMessage) })
+      : readInitialMeta(this.target.sessionFile);
     if (this.usingStandby) {
       let wake!: () => void;
       const aborted = new Promise<undefined>((r) => { wake = () => r(undefined); if (this.handshake.signal.aborted) wake(); else this.handshake.signal.addEventListener("abort", wake, { once: true }); });
@@ -92,7 +95,7 @@ export class LiveSession {
     else await this.rpc.start();
     this.ensureOpen();
     const meta = await metaP;
-    this.current = { ...this.current, permissionMode: meta.permissionMode }; this.autoTitleEligible = !meta.hasName && !meta.hasUserMessage;
+    this.current = { ...this.current, permissionMode: this.target.permissionMode ?? meta.permissionMode, collaborationMode: this.target.collaborationMode ?? meta.collaborationMode }; this.autoTitleEligible = !meta.hasName && !meta.hasUserMessage;
     const state = this.rpc.command<"get_state">({ type: "get_state" }, 30_000).then((r) => r.data).catch(async (err) => {
       if (!this.pending.size || this.current.status === "reclaimed") throw err;
       return (await this.rpc.command<"get_state">({ type: "get_state" })).data;
@@ -177,9 +180,12 @@ export class LiveSession {
     if (entry.customType === "rspi-permission") {
       const m = (entry.data as { mode?: unknown } | undefined)?.mode;
       if ((m === "yolo" || m === "default") && this.current.permissionMode !== m) this.patchState({ permissionMode: m });
-    } else if (entry.customType === "rspi-task" && entry.data && typeof entry.data === "object" && "taskId" in entry.data && typeof entry.data.taskId === "string" && "status" in entry.data) {
+    } else if (entry.customType === "rspi-mode") {
+      const m = (entry.data as { mode?: unknown } | undefined)?.mode;
+      if ((m === "plan" || m === "default") && this.current.collaborationMode !== m) this.patchState({ collaborationMode: m });
+    } else if (entry.customType === "rspi-task" && entry.data && typeof entry.data === "object" && "taskId" in entry.data && typeof entry.data.taskId === "string" && "status" in entry.data && typeof entry.data.status === "string") {
       if (entry.data.status === "running") this.activeTasks.add(entry.data.taskId);
-      else if (["done", "failed", "cancelled", "approved", "draft"].includes(String(entry.data.status))) this.activeTasks.delete(entry.data.taskId);
+      else if (entry.data.status) this.activeTasks.delete(entry.data.taskId);
       this.setRunning(this.agentRunning);
     }
   }
@@ -297,10 +303,17 @@ export class LiveSession {
         } else if (msg.type === "set_permission_mode") {
           await this.rpc.command<"prompt">({ type: "prompt", message: msg.mode === "yolo" ? "/yolo yolo" : "/yolo default" });
           if (this.current.permissionMode !== msg.mode) this.patchState({ permissionMode: msg.mode });
+        } else if (msg.type === "set_collaboration_mode") {
+          await this.rpc.command<"prompt">({ type: "prompt", message: msg.mode === "plan" ? "/plan on" : "/plan off" });
+          if (this.current.collaborationMode !== msg.mode) this.patchState({ collaborationMode: msg.mode });
         } else if (msg.type === "prompt") {
-          const before = this.settled, refs = msg.files?.length ? msg.files.map((f) => JSON.stringify(f)).join(" ") : "", raw = msg.text.trim();
-          const planPrompt = /^\/plan\s+([\s\S]+)$/i.exec(raw)?.[1]?.trim(), isPlan = Boolean(planPrompt && !/^(?:on|off)$/i.test(planPrompt));
-          if (isPlan) await this.rpc.command<"prompt">({ type: "prompt", message: "/plan on" });
+          const refs = msg.files?.length ? msg.files.map((f) => JSON.stringify(f)).join(" ") : "", raw = msg.text.trim();
+          const planPrompt = /^\/plan\s+([\s\S]+)$/i.exec(raw)?.[1]?.trim(), isPlan = Boolean(planPrompt && !/^(?:on|off|plan|default)$/i.test(planPrompt));
+          if (isPlan) {
+            await this.rpc.command<"prompt">({ type: "prompt", message: "/plan on" });
+            if (this.current.collaborationMode !== "plan") this.patchState({ collaborationMode: "plan" });
+          }
+          const before = this.settled;
           const eff = isPlan ? planPrompt! : msg.text, base = eff.trim() || (refs || msg.images?.length ? "请查看并分析附带的文件。" : "");
           const res = await this.rpc.command<"prompt">({ type: "prompt", message: [base, refs].filter(Boolean).join("\n"), images: msg.images, streamingBehavior: msg.mode });
           if (res.data.disposition !== "handled") {

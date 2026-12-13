@@ -1,8 +1,12 @@
+import { splitProposedPlanBlocks } from "@rspi/protocol";
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Archive, ArrowDown, Check, ChevronRight, Copy, Earth, Info, Loader2 } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { type AssistantChatItem, type ChatItem, useChatStore } from "@/stores/chat-store";
+import { usePlanStore } from "@/stores/plan-store";
+import { useSessionStore } from "@/stores/session-store";
 import { CollapsibleStepRow } from "./default-tool-card";
+import { ProposedPlanCard } from "./proposed-plan-card";
 import { ToolCardHost } from "./tool-registry";
 
 const LazyMarkdownView = lazy(() => import("@/components/markdown").then((m) => ({ default: m.MarkdownView })));
@@ -67,10 +71,32 @@ const ToolCallSlot = memo(function ToolCallSlot({ toolCallId, className }: { too
 
 const isStep = (b: AssistantChatItem["blocks"][number]) => b.type === "thinking" || b.type === "toolCall";
 
-const AssistantMessageView = memo(function AssistantMessageView({ item, className }: { item: AssistantChatItem; className?: string }) {
+const AssistantMessageView = memo(function AssistantMessageView({ item, showPlanActions = false, className }: { item: AssistantChatItem; showPlanActions?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false);
   const fullText = useMemo(() => item.blocks.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n\n"), [item.blocks]);
   const copy = () => fullText && void navigator.clipboard?.writeText(fullText).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {});
+
+  const parsedBlocks = useMemo(() => splitProposedPlanBlocks(
+    item.blocks.map((block) => block.type === "text" ? block.text : null), item.isStreaming,
+  ), [item.blocks, item.isStreaming]);
+
+  const lastPlanTarget = useMemo(() => {
+    if (!showPlanActions) return null;
+    for (let bi = parsedBlocks.length - 1; bi >= 0; bi--) {
+      const segs = parsedBlocks[bi];
+      for (let si = segs.length - 1; si >= 0; si--) {
+        const seg = segs[si];
+        if (seg.kind === "plan" && !seg.streaming) return { bi, si };
+      }
+    }
+    return null;
+  }, [parsedBlocks, showPlanActions]);
+
+  const approvePlan = () => useSessionStore.getState().approveProposedPlan();
+  const revisePlan = () => {
+    usePlanStore.getState().dismissProposedPlan(item.id);
+    useSessionStore.getState().focusComposer();
+  };
 
   return (
     <article data-active={copied || undefined} className={cn("group", className)}>
@@ -80,10 +106,40 @@ const AssistantMessageView = memo(function AssistantMessageView({ item, classNam
           if (block.type === "thinking") return <div key={`${item.id}-think-${i}`} className={sp}><ThinkingBlock thinking={block.thinking} redacted={block.redacted} isStreaming={item.isStreaming && i === item.blocks.length - 1} /></div>;
           if (block.type === "toolCall") return <ToolCallSlot key={`${item.id}-tc-${block.toolCallId}`} toolCallId={block.toolCallId} className={sp} />;
           const tail = item.isStreaming && i === item.blocks.length - 1;
+          const segments = parsedBlocks[i];
+          if (!segments.length && !tail) return null;
+          if (segments.length <= 1 && segments[0]?.kind !== "plan") {
+            return (
+              <div key={`${item.id}-text-${i}`} className={cn("text-[14px] text-foreground break-words", sp)}>
+                <StreamingMarkdown text={segments[0]?.text ?? ""} isStreaming={tail} />
+                {tail && <span aria-hidden="true" className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-primary align-middle" />}
+              </div>
+            );
+          }
           return (
-            <div key={`${item.id}-text-${i}`} className={cn("text-[14px] text-foreground break-words", sp)}>
-              <StreamingMarkdown text={block.text} isStreaming={tail} />
-              {tail && <span aria-hidden="true" className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-primary align-middle" />}
+            <div key={`${item.id}-text-${i}`} className={cn("space-y-3 text-[14px] text-foreground break-words", sp)}>
+              {segments.map((seg, si) => {
+                const isTailSeg = tail && si === segments.length - 1;
+                if (seg.kind === "plan") {
+                  const activeActions = Boolean(lastPlanTarget && lastPlanTarget.bi === i && lastPlanTarget.si === si);
+                  return (
+                    <ProposedPlanCard
+                      key={`${item.id}-plan-${i}-${si}`}
+                      text={seg.text}
+                      isStreaming={seg.streaming}
+                      showActions={activeActions}
+                      onApprove={activeActions ? approvePlan : undefined}
+                      onRevise={activeActions ? revisePlan : undefined}
+                    />
+                  );
+                }
+                return (
+                  <div key={`${item.id}-md-${i}-${si}`}>
+                    <StreamingMarkdown text={seg.text} isStreaming={isTailSeg} />
+                    {isTailSeg && <span aria-hidden="true" className="ml-1 inline-block h-4 w-1 animate-pulse rounded-full bg-primary align-middle" />}
+                  </div>
+                );
+              })}
             </div>
           );
         })}
@@ -103,7 +159,7 @@ const AssistantMessageView = memo(function AssistantMessageView({ item, classNam
   );
 });
 
-const ChatItemView = memo(function ChatItemView({ item, className }: { item: ChatItem; className?: string }) {
+const ChatItemView = memo(function ChatItemView({ item, showPlanActions = false, className }: { item: ChatItem; showPlanActions?: boolean; className?: string }) {
   if (item.kind === "user") {
     return (
       <article className={cn("flex justify-end", className)}>
@@ -118,7 +174,7 @@ const ChatItemView = memo(function ChatItemView({ item, className }: { item: Cha
       </article>
     );
   }
-  if (item.kind === "assistant") return <AssistantMessageView item={item} className={className} />;
+  if (item.kind === "assistant") return <AssistantMessageView item={item} showPlanActions={showPlanActions} className={className} />;
   return (
     <div className={cn("flex items-start gap-2 text-[13px] text-muted-foreground", className)}>
       {item.tone === "error" ? <AlertCircle className="scale-90 text-destructive" /> : item.tone === "warning" ? <AlertTriangle className="scale-90 text-muted-foreground" /> : <Info className="scale-90 text-muted-foreground" />}
@@ -132,7 +188,24 @@ const ChatItemView = memo(function ChatItemView({ item, className }: { item: Cha
 
 export function MessageList({ children, readOnly = false }: MessageListProps) {
   const items = useChatStore((s) => s.items), isCompacting = useChatStore((s) => s.isCompacting), retryNotice = useChatStore((s) => s.retryNotice);
+  const collaborationMode = useSessionStore((s) => (s.activeSessionId ? (s.sessionState?.collaborationMode ?? "default") : s.draftCollaborationMode));
+  const isSessionRunning = useSessionStore((s) => s.sessionState?.status === "running");
+  const dismissedPlanIds = usePlanStore((s) => s.dismissedPlanIds);
   const scrollerRef = useRef<HTMLDivElement | null>(null), [isNearBottom, setIsNearBottom] = useState(true);
+
+  const actionTargetId = useMemo(() => {
+    if (readOnly || collaborationMode !== "plan" || isSessionRunning) return null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.kind === "user") return null;
+      if (it.kind === "assistant") {
+        if (it.isStreaming || dismissedPlanIds[it.id]) return null;
+        if (it.stopReason === "error" || it.stopReason === "aborted" || it.stopReason === "toolUse") return null;
+        return it.id;
+      }
+    }
+    return null;
+  }, [items, readOnly, collaborationMode, isSessionRunning, dismissedPlanIds]);
 
   useEffect(() => {
     if (!isNearBottom) return;
@@ -151,7 +224,7 @@ export function MessageList({ children, readOnly = false }: MessageListProps) {
               ? <div className="my-auto flex flex-col items-center py-12 text-center text-muted-foreground"><Archive /><p className="mt-4 text-sm">此归档对话暂无消息</p></div>
               : <div className="my-auto flex flex-col items-center py-12 text-center"><Earth className="text-primary" /><h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">开始遥感分析</h2></div>
           )}
-          {items.map((item, i) => <ChatItemView key={item.id} item={item} className={i === 0 ? undefined : items[i - 1]?.kind === "user" && item.kind === "assistant" ? "mt-3" : "mt-6"} />)}
+          {items.map((item, i) => <ChatItemView key={item.id} item={item} showPlanActions={item.id === actionTargetId} className={i === 0 ? undefined : items[i - 1]?.kind === "user" && item.kind === "assistant" ? "mt-3" : "mt-6"} />)}
           {isCompacting && <div className={cn("inline-flex items-center gap-2 self-center text-[13px] text-muted-foreground", items.length > 0 && "mt-4")}><Loader2 className="scale-90 animate-spin text-primary" /><span>正在提炼上下文</span></div>}
           {retryNotice && <div className={cn("flex items-center gap-2 text-[13px] text-muted-foreground", (items.length > 0 || isCompacting) && "mt-4")}><AlertTriangle className="scale-90 text-muted-foreground" /><span>{retryNotice}</span></div>}
           {children && <div className={cn((items.length > 0 || isCompacting || retryNotice) && "mt-4")}>{children}</div>}

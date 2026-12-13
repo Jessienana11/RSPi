@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Plan, PlanStep, SessionEntry } from "@rspi/protocol";
+import type { SessionEntry } from "@rspi/protocol";
 import { Type } from "typebox";
 
 export * from "./paths.js";
@@ -13,8 +13,6 @@ export * from "./subagent-roles.js";
 
 export const stringEnum = <const T extends readonly string[]>(values: T) => Type.Unsafe<T[number]>({ type: "string", enum: [...values] });
 export const toolJson = <T>(details: T, text = JSON.stringify(details)) => ({ content: [{ type: "text" as const, text }], details });
-export const depsSatisfied = (plan: Pick<Plan, "steps">, step: Pick<PlanStep, "dependsOn">): boolean =>
-  step.dependsOn.every((id) => plan.steps.some((s) => s.id === id && (s.status === "done" || s.status === "skipped")));
 
 export function findLastCustomEntry<T>(entries: readonly SessionEntry[], customType: string, predicate?: (data: T, entry: Extract<SessionEntry, { type: "custom" }>) => boolean) {
   for (let i = entries.length - 1; i >= 0; i--) {

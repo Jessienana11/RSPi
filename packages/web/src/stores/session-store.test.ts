@@ -1,4 +1,4 @@
-import type { Plan, Project, SessionEntry, SessionListItem, WsServerMessage } from "@rspi/protocol";
+import type { Project, SessionEntry, SessionListItem, TaskRecord, WsServerMessage } from "@rspi/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError, restApi, type RestApi } from "@/protocol/rest";
 import { useChatStore } from "./chat-store.js";
@@ -47,7 +47,7 @@ function makeMockApi(overrides: Partial<RestApi> = {}): RestApi {
       leafId: "e1",
     })),
     listTasks: vi.fn(async () => []),
-    getTask: vi.fn(async () => ({ taskId: "t1", goal: "g", status: "draft", plan: null, manifest: null })),
+    getTask: vi.fn(async () => ({ taskId: "t1", goal: "g", status: "running", manifest: null })),
     getModelSettings: vi.fn(async () => ({ models: [], defaultModel: null })),
     getMcpSettings: vi.fn(async () => ({ servers: [{ name: "ers", enabled: true, state: "connected", tools: ["t1"] }], errorCount: 0 })),
     ...overrides,
@@ -159,16 +159,16 @@ describe("useSessionStore & event router", () => {
 
     // 切回旧会话与重放历史不回退项目较新版本，session_state 触发刷新
     useSessionStore.getState().dispose(); usePlanStore.getState().reset();
-    const oldPlan: Plan = { taskId: "t1", goal: "勘查", status: "draft", steps: [], revisions: [], inputs: [] };
-    const currentPlan: Plan = { ...oldPlan, status: "done" };
+    const oldTaskRec: TaskRecord = { taskId: "t1", goal: "勘查", status: "running" };
+    const currentTaskRec: TaskRecord = { ...oldTaskRec, status: "done" };
     const rep = (summary: string) => ({ taskId: "t1", path: "outputs/t1/report.md", summary });
-    const history = [customEntry("p", "rspi-plan", oldPlan), customEntry("r", "rspi-report", rep("草稿"))];
+    const history = [customEntry("p", "rspi-task", oldTaskRec), customEntry("r", "rspi-report", rep("草稿"))];
     const detail = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
-    const api2 = makeMockApi({ listTasks: vi.fn(async () => [currentPlan]), getTask: vi.fn(async () => detail.promise), getSessionEntries: vi.fn(async (sid) => ({ entries: sid === "s1" ? history : [], leafId: null })) });
+    const api2 = makeMockApi({ listTasks: vi.fn(async () => [currentTaskRec]), getTask: vi.fn(async () => detail.promise), getSessionEntries: vi.fn(async (sid) => ({ entries: sid === "s1" ? history : [], leafId: null })) });
     configureMockTransport(api2);
     await useSessionStore.getState().bootstrap();
-    detail.resolve({ ...currentPlan, plan: currentPlan, manifest: { report: rep("终稿") } });
-    const check = () => { expect(usePlanStore.getState().plansByTaskId.t1.status).toBe("done"); expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("终稿"); };
+    detail.resolve({ ...currentTaskRec, manifest: { report: rep("终稿") } });
+    const check = () => { expect(usePlanStore.getState().tasks.find((t) => t.taskId === "t1")?.status).toBe("done"); expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("终稿"); };
     await vi.waitFor(check);
     await useSessionStore.getState().selectSession("s-cold");
     await useSessionStore.getState().selectSession("s1");
@@ -178,31 +178,31 @@ describe("useSessionStore & event router", () => {
     ws2.emitMessage({ type: "history", entries: history, seq: 42, leafId: null });
     ws2.emitMessage({ type: "event", replayed: true, seq: 43, payload: { type: "entry_appended", entry: history[0] } });
     check();
-    vi.mocked(api2.getTask).mockResolvedValue({ ...currentPlan, plan: currentPlan, manifest: { report: rep("外部更新终稿") } });
+    vi.mocked(api2.getTask).mockResolvedValue({ ...currentTaskRec, manifest: { report: rep("外部更新终稿") } });
     ws2.emitMessage({ type: "session_state", state: { status: "idle" } });
     await vi.waitFor(() => expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("外部更新终稿"));
 
     // 慢详情不覆盖实时推送；切项目后丢弃旧项目详情
     useSessionStore.getState().dispose(); usePlanStore.getState().reset();
     const slow = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
-    const api3 = makeMockApi({ listTasks: async (pid) => (pid === "p1" ? [oldPlan] : []), getTask: vi.fn(async () => slow.promise) });
+    const api3 = makeMockApi({ listTasks: async (pid) => (pid === "p1" ? [oldTaskRec] : []), getTask: vi.fn(async () => slow.promise) });
     configureMockTransport(api3);
     await useSessionStore.getState().bootstrap();
     await vi.waitFor(() => expect(api3.getTask).toHaveBeenCalledWith("p1", "t1"));
     const ws3 = MockWebSocket.instances.at(-1)!;
     ws3.emitOpen();
-    ws3.emitMessage({ type: "event", seq: 11, payload: { type: "entry_appended", entry: customEntry("rp", "rspi-plan", currentPlan) } });
+    ws3.emitMessage({ type: "event", seq: 11, payload: { type: "entry_appended", entry: customEntry("rp", "rspi-task", currentTaskRec) } });
     ws3.emitMessage({ type: "event", seq: 12, payload: { type: "entry_appended", entry: customEntry("rr", "rspi-report", rep("在线报告")) } });
-    slow.resolve({ ...oldPlan, plan: oldPlan, manifest: { report: rep("旧报告") } });
+    slow.resolve({ ...oldTaskRec, manifest: { report: rep("旧报告") } });
     await new Promise((r) => setTimeout(r, 0));
-    expect(usePlanStore.getState().plansByTaskId.t1.status).toBe("done");
+    expect(usePlanStore.getState().tasks.find((t) => t.taskId === "t1")?.status).toBe("done");
     expect(usePlanStore.getState().reportsByTaskId.t1.summary).toBe("在线报告");
 
     const oldTask = deferred<Awaited<ReturnType<RestApi["getTask"]>>>();
-    configureMockTransport(makeMockApi({ listSessions: async () => [], listTasks: async (pid) => (pid === "p1" ? [{ taskId: "old", goal: "old", status: "draft" }] : []), getTask: vi.fn(async () => oldTask.promise) }));
+    configureMockTransport(makeMockApi({ listSessions: async () => [], listTasks: async (pid) => (pid === "p1" ? [{ taskId: "old", goal: "old", status: "running" }] : []), getTask: vi.fn(async () => oldTask.promise) }));
     await useSessionStore.getState().selectProject("p1");
     await useSessionStore.getState().selectProject("p2");
-    oldTask.resolve({ taskId: "old", goal: "late", status: "draft", plan: null, manifest: null });
+    oldTask.resolve({ taskId: "old", goal: "late", status: "running", manifest: null });
     await Promise.resolve();
     expect(usePlanStore.getState().tasks).toEqual([]);
   });
@@ -699,5 +699,115 @@ describe("useSessionStore & event router", () => {
     await store.closeSession("s-live");
     expect(useChatStore.getState().toolCalls["tc-v1"].status).toBe("interrupted");
     expect(useChatStore.getState().toolCalls["tc-s1"].status).toBe("interrupted");
+  });
+
+  test("运行中等待服务端确认后再显示新协作模式", async () => {
+    configureMockTransport(makeMockApi());
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+    const ws = MockWebSocket.instances[0];
+    ws.emitOpen();
+    ws.emitMessage({ type: "session_state", state: { status: "running", collaborationMode: "default" } });
+    expect(await store.setCollaborationMode("plan")).toBe(true);
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("default");
+    ws.emitMessage({ type: "session_state", state: { status: "idle", collaborationMode: "plan" } });
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("plan");
+  });
+
+  test("协作模式同步、草稿首条消息同步 plan、approveProposedPlan、focusComposer 与切会话重置会话规划态", async () => {
+    const base = makeMockApi();
+    const api = makeMockApi({
+      getSession: vi.fn(async (sid) => (sid === "s-new" ? { id: "s-new", projectId: "p1", updatedAt: "2026-11-26T12:05:00Z", state: { status: "reclaimed" as const, pendingUiCount: 0 } } : base.getSession(sid))),
+      getSessionEntries: vi.fn(async (sid) => {
+        if (sid === "s1") {
+          return {
+            entries: [
+              customEntry("m1", "rspi-mode", { mode: "plan" }),
+              customEntry("c1", "rspi-checklist", { explanation: "进展", plan: [{ step: "步骤 A", status: "in_progress" }] }),
+            ],
+            leafId: "c1",
+          };
+        }
+        return { entries: [], leafId: null };
+      }),
+    });
+    configureMockTransport(api);
+    const store = useSessionStore.getState();
+    await store.bootstrap();
+
+    // 从历史恢复 collaborationMode 与 checklist
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("plan");
+    expect(usePlanStore.getState().checklist?.plan).toEqual([{ step: "步骤 A", status: "in_progress" }]);
+
+    const ws1 = MockWebSocket.instances[0];
+    ws1.emitOpen();
+
+    // approveProposedPlan：先切回 default 再发送实施指令
+    ws1.emitMessage({ type: "session_state", state: { status: "idle", collaborationMode: "plan" } });
+    expect(await store.approveProposedPlan()).toBe(true);
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("default");
+    expect(ws1.sent.map((d) => JSON.parse(d))).toEqual([
+      { type: "set_collaboration_mode", mode: "default" },
+      { type: "prompt", text: "请按上述方案开始实施。" },
+    ]);
+
+    // 实时 rspi-mode 同步与 focusComposer
+    ws1.emitMessage({ type: "event", seq: 20, payload: { type: "entry_appended", entry: customEntry("m2", "rspi-mode", { mode: "plan" }) } });
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("plan");
+    const revBefore = useSessionStore.getState().draftFocusRevision;
+    store.focusComposer();
+    expect(useSessionStore.getState().draftFocusRevision).toBe(revBefore + 1);
+
+    // 切会话重置会话规划态（checklist / dismissedPlanIds），保留项目级任务报告
+    usePlanStore.getState().hydrateTasks([{ taskId: "t1", goal: "任务", status: "running" }]);
+    usePlanStore.getState().dismissProposedPlan("msg-1");
+    await store.selectSession("s-cold");
+    expect(usePlanStore.getState().checklist).toBeNull();
+    expect(usePlanStore.getState().dismissedPlanIds).toEqual({});
+    expect(usePlanStore.getState().tasks).toHaveLength(1);
+
+    // 草稿会话开启规划模式后首条消息先发 set_collaboration_mode: "plan"
+    store.startNewSession();
+    expect(await store.setCollaborationMode("plan")).toBe(true);
+    expect(useSessionStore.getState().draftCollaborationMode).toBe("plan");
+    const beforeWs = MockWebSocket.instances.length;
+    const sending = store.sendPrompt({ text: "规划洪水监测流程" });
+    await vi.waitFor(() => expect(MockWebSocket.instances).toHaveLength(beforeWs + 1));
+    const wsNew = MockWebSocket.instances.at(-1)!;
+    wsNew.emitOpen();
+    expect(await sending).toBe(true);
+    expect(useSessionStore.getState().draftCollaborationMode).toBe("default");
+    expect(useSessionStore.getState().sessionState?.collaborationMode).toBe("plan");
+    expect(wsNew.sent.map((d) => JSON.parse(d))).toEqual([
+      { type: "set_collaboration_mode", mode: "plan" },
+      { type: "prompt", text: "规划洪水监测流程" },
+    ]);
+
+    // 关闭会话与冷态列表刷新保留既有 permissionMode / collaborationMode
+    await store.setPermissionMode("yolo");
+    await store.closeSession("s-new");
+    expect(useSessionStore.getState().sessionState).toMatchObject({
+      status: "reclaimed", pendingUiCount: 0, permissionMode: "yolo", collaborationMode: "plan",
+    });
+
+    const listCold = vi.fn(async (): Promise<SessionListItem[]> => [
+      { id: "s-cold", projectId: "p1", name: "已休眠会话", updatedAt: "2026-11-26T11:00:00.000Z", state: { status: "reclaimed" } },
+    ]);
+    configureMockTransport(makeMockApi({
+      listSessions: listCold,
+      getSession: vi.fn(async () => ({ id: "s-cold", projectId: "p1", name: "已休眠会话", updatedAt: "2026-11-26T11:00:00.000Z", state: { status: "reclaimed" as const } })),
+      getSessionEntries: vi.fn(async () => ({
+        entries: [
+          customEntry("pm-cold", "rspi-permission", { mode: "yolo" }),
+          customEntry("cm-cold", "rspi-mode", { mode: "plan" }),
+        ],
+        leafId: "cm-cold",
+      })),
+    }));
+    await store.selectSession("s-cold");
+    expect(useSessionStore.getState().sessionState).toMatchObject({ status: "reclaimed", permissionMode: "yolo", collaborationMode: "plan" });
+    await store.refreshSessions();
+    expect(useSessionStore.getState().sessionState).toMatchObject({ status: "reclaimed", permissionMode: "yolo", collaborationMode: "plan" });
+    expect(useSessionStore.getState().sessions.find((x) => x.id === "s-cold")?.state).toMatchObject({ permissionMode: "yolo", collaborationMode: "plan" });
   });
 });

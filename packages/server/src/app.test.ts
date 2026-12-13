@@ -107,6 +107,29 @@ test("HTTP 建项目/会话、pendingUiCount、needsTrust、PATCH 重命名/归�
   expect(await (await app.request("/api/projects")).json()).toEqual([]);
 });
 
+test("冷会话列表与详情透传磁盘持久化的 collaborationMode 与 permissionMode", async () => {
+  const { app } = makeApp({ agentDir: join(dir, "agent"), cliPath: RPC_STUB });
+  const rootPath = join(dir, "cold-work"), sessDir = join(rootPath, ".pi/sessions");
+  await mkdir(sessDir, { recursive: true });
+  const proj = await (await jReq(app, "/api/projects", "POST", { rootPath, name: "冷会话测试" })).json() as Project;
+  const ts = "2026-01-01T00:00:00.000Z";
+  await writeFile(join(sessDir, "cold-plan.jsonl"), [
+    { type: "session", version: 3, id: "cold-plan", cwd: rootPath, timestamp: ts },
+    { type: "custom", customType: "rspi-permission", id: "p1", parentId: null, timestamp: ts, data: { mode: "yolo" } },
+    { type: "custom", customType: "rspi-mode", id: "m1", parentId: "p1", timestamp: ts, data: { mode: "plan" } },
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+
+  const list = await (await app.request(`/api/projects/${proj.id}/sessions`)).json() as Array<{ id: string; state: Record<string, unknown> }>;
+  expect(list).toContainEqual(expect.objectContaining({
+    id: "cold-plan",
+    state: { status: "reclaimed", permissionMode: "yolo", collaborationMode: "plan" },
+  }));
+  expect(await (await app.request("/api/sessions/cold-plan")).json()).toMatchObject({
+    id: "cold-plan",
+    state: { status: "reclaimed", permissionMode: "yolo", collaborationMode: "plan" },
+  });
+});
+
 test.each(["REST", "WebSocket"] as const)("注销项目后拒绝已找到旧会话的 %s 打开请求", async (transport) => {
   const { app, pool } = makeApp({ agentDir: join(dir, "agent"), cliPath: RPC_STUB });
   const proj = await regProj(app, join(dir, "work"), false);

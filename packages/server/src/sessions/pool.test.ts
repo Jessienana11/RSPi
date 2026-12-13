@@ -298,34 +298,41 @@ it("serializes prompt/model commands, keeps dialogs pending offline, tracks pend
   const s = await pool.open(target);
   const images = [{ type: "image" as const, mimeType: "image/png", data: "AA==" }];
   // Concurrent /plan + set_model serialize strictly without interleaving
-  const p1 = s.dispatch({ type: "prompt", text: "/plan 规划方案" });
+  const p1 = s.dispatch({ type: "prompt", text: "/plan 规划方案", files: ["inputs/a.tif"], images, mode: "followUp" });
   const p2 = s.dispatch({ type: "set_model", provider: "p", modelId: "new-model", thinkingLevel: "high" });
   await Promise.all([p1, p2]);
   await s.dispatch({ type: "prompt", text: "look", files: ["inputs/scene.tif"], images, mode: "steer" });
   await s.dispatch({ type: "prompt", text: "", files: ["inputs/only.tif"] });
   const { entries } = await s.getEntries();
-  const msgs = entries.map((e) => (e as { data?: { message?: string } }).data?.message);
-  expect(msgs.slice(0, 3)).toEqual(["/plan on", "规划方案", 'look\n"inputs/scene.tif"']);
-  expect(msgs[3]).toContain('"inputs/only.tif"');
-  await expect.poll(() => s.state).toMatchObject({ status: "idle", model: { provider: "p", modelId: "new-model" }, thinkingLevel: "high", availableThinkingLevels: ["off", "low", "medium", "high"], usage: { tokens: { total: 3 }, cost: 0.01 } });
+  expect(entries[0]).toMatchObject({ type: "custom", customType: "rspi-mode", data: { mode: "plan" } });
+  const msgs = entries.filter((e) => e.type === "custom" && e.customType === "echo").map((e) => (e as { data?: { message?: string } }).data?.message);
+  expect(entries[1]).toMatchObject({ customType: "echo", data: { images, streamingBehavior: "followUp" } });
+  expect(msgs.slice(0, 2)).toEqual(['规划方案\n"inputs/a.tif"', 'look\n"inputs/scene.tif"']);
+  expect(msgs[2]).toContain('"inputs/only.tif"');
+  await expect.poll(() => s.state).toMatchObject({ status: "idle", collaborationMode: "plan", model: { provider: "p", modelId: "new-model" }, thinkingLevel: "high", availableThinkingLevels: ["off", "low", "medium", "high"], usage: { tokens: { total: 3 }, cost: 0.01 } });
 
   await s.dispatch({ type: "set_permission_mode", mode: "yolo" }); expect(s.state.permissionMode).toBe("yolo");
+  await s.dispatch({ type: "set_collaboration_mode", mode: "default" }); expect(s.state.collaborationMode).toBe("default");
   await s.dispatch({ type: "prompt", text: "dialogs" });
   await delay(150); expect(s.state.status).not.toBe("reclaimed"); expect(s.state.pendingUiCount).toBe(4);
   const states: Array<Extract<WsServerMessage, { type: "session_state" }>["state"]> = [], frames: WsServerMessage[] = [];
   await s.subscribe(undefined, (f) => { frames.push(f); if (f.type === "session_state") states.push(f.state); });
   expect(frames.flatMap((m) => (m.type === "ui_request" ? [m.request.method] : []))).toEqual(["select", "confirm", "input", "editor"]);
   await expect(s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "select", value: "B" } })).rejects.toMatchObject({ status: 400 });
+  await expect(s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "editor", confirmed: true } })).rejects.toMatchObject({ status: 400 });
   const okReply = { type: "ui_response" as const, response: { type: "extension_ui_response" as const, id: "select", value: "A" } };
   expect((await Promise.allSettled([s.dispatch(okReply), s.dispatch(okReply)])).some((r) => r.status === "fulfilled")).toBe(true);
-  expect(s.state.pendingUiCount).toBe(3);
+  const editorJson = JSON.stringify({ answers: { q1: { answers: ["opt1"] } } });
+  await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id: "editor", value: editorJson } });
+  expect(s.state.pendingUiCount).toBe(2);
 
   await s.dispatch({ type: "prompt", text: "timed-dialogs" });
-  expect(s.state.pendingUiCount).toBe(5);
-  await expect.poll(() => s.state.pendingUiCount).toBe(4);
+  expect(s.state.pendingUiCount).toBe(4);
+  await expect.poll(() => s.state.pendingUiCount).toBe(3);
   expect(frames).toContainEqual({ type: "ui_resolved", id: "short" });
-  for (const id of ["confirm", "input", "editor", "long"]) await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id, cancelled: true } });
+  for (const id of ["confirm", "input", "long"]) await s.dispatch({ type: "ui_response", response: { type: "extension_ui_response", id, cancelled: true } });
   await expect.poll(async () => (await readFile(join(rootPath, "answers.log"), "utf8")).trim().split("\n").length).toBe(5);
+  expect(await readFile(join(rootPath, "answers.log"), "utf8")).toContain(JSON.stringify(editorJson));
   await expect.poll(() => s.state.status).toBe("reclaimed");
   expect(states.at(-1)).toMatchObject({ status: "reclaimed", pendingUiCount: 0 });
 });
@@ -406,7 +413,8 @@ it("handles compaction, running/task keepalive, lifecycle guards, PATH without n
 
   await s.dispatch({ type: "prompt", text: "hang" }); await delay(130); expect(s.state.status).toBe("running");
   await s.dispatch({ type: "abort" });
-  await s.dispatch({ type: "prompt", text: "task:a:running" }); await s.dispatch({ type: "prompt", text: "task:b:running" }); await s.dispatch({ type: "prompt", text: "task:b:cancelled" });
+  await s.dispatch({ type: "prompt", text: "task:a:running" }); await s.dispatch({ type: "prompt", text: "task:b:running" }); await s.dispatch({ type: "prompt", text: "task:b:failed" });
+  await s.dispatch({ type: "prompt", text: "task:c:running" }); await s.dispatch({ type: "prompt", text: "task:c:cancelled" });
   await delay(130); expect(s.state.status).toBe("running");
   await s.dispatch({ type: "prompt", text: "task:a:done" });
   await expect.poll(() => s.state.status).toBe("reclaimed");
@@ -426,6 +434,8 @@ it("manages auto-title eligibility, /plan <prompt> title, and concurrent manual 
   const s = await pool.open(target), renamed: Array<string | undefined> = [];
   await s.subscribe(undefined, (f) => { if (f.type === "event" && f.payload.type === "session_info_changed") renamed.push(f.payload.name); });
   await s.dispatch({ type: "set_permission_mode", mode: "yolo" }); expect(gen).not.toHaveBeenCalled();
+  await s.dispatch({ type: "set_collaboration_mode", mode: "plan" }); expect(s.state.collaborationMode).toBe("plan"); expect(gen).not.toHaveBeenCalled();
+  await s.dispatch({ type: "prompt", text: "/plan default" }); expect(s.state.collaborationMode).toBe("default"); expect(gen).not.toHaveBeenCalled();
   await s.dispatch({ type: "prompt", text: "帮我分析鄱阳湖洪水", files: ["inputs/poyang.tif"] });
   await expect.poll(() => renamed).toEqual(["鄱阳湖洪水提取"]);
   await s.dispatch({ type: "prompt", text: "第二条" }); await delay(40); expect(gen).toHaveBeenCalledTimes(1);
@@ -446,9 +456,53 @@ it("manages auto-title eligibility, /plan <prompt> title, and concurrent manual 
   const s3 = await p3.open(t3), names3: Array<string | undefined> = [];
   await s3.subscribe(undefined, (f) => { if (f.type === "event" && f.payload.type === "session_info_changed") names3.push(f.payload.name); });
   await s3.dispatch({ type: "prompt", text: "/plan 变化检测" });
+  expect(s3.state.collaborationMode).toBe("plan");
   await expect.poll(() => slow).toHaveBeenCalledWith(expect.objectContaining({ userText: "变化检测" }));
   await s3.setSessionName("我的名称"); finish("迟到"); await delay(40);
   expect(aborted).toBe(true); expect(names3).toEqual(["我的名称"]);
+});
+
+it("restores collaborationMode from rspi-mode entries or target and syncs live set_collaboration_mode across reconnect", async () => {
+  const { pool, target } = await setup();
+  const ts = "2026-01-01T00:00:00Z";
+  await writeFile(target.sessionFile, [
+    { type: "session", version: 3, id: target.id, timestamp: ts, cwd: target.rootPath },
+    { type: "custom", customType: "rspi-mode", id: "m1", parentId: null, timestamp: ts, data: { mode: "plan" } },
+    { type: "custom", customType: "rspi-mode", id: "m2", parentId: "m1", timestamp: ts, data: { mode: "invalid" } },
+  ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+  const s1 = await pool.open(target);
+  expect(s1.state.collaborationMode).toBe("plan");
+  const states1: Array<Extract<WsServerMessage, { type: "session_state" }>["state"]> = [];
+  const detach1 = await s1.subscribe(undefined, (f) => { if (f.type === "session_state") states1.push(f.state); });
+  expect(states1.at(-1)?.collaborationMode).toBe("plan");
+
+  await Promise.all([
+    s1.dispatch({ type: "set_collaboration_mode", mode: "default" }),
+    s1.dispatch({ type: "prompt", text: "请按上述方案开始实施。" }),
+  ]);
+  expect(s1.state.collaborationMode).toBe("default");
+  expect(states1.some((st) => st.collaborationMode === "default")).toBe(true);
+  const entries1 = (await s1.getEntries()).entries;
+  expect(entries1[0]).toMatchObject({ type: "custom", customType: "rspi-mode", data: { mode: "default" } });
+  expect(entries1[1]).toMatchObject({ type: "custom", customType: "echo", data: { message: "请按上述方案开始实施。" } });
+  detach1();
+
+  // Switch back to plan and verify reconnecting subscriber receives collaborationMode: "plan"
+  await s1.dispatch({ type: "set_collaboration_mode", mode: "plan" });
+  const states2: Array<Extract<WsServerMessage, { type: "session_state" }>["state"]> = [];
+  const detach2 = await s1.subscribe(s1.lastSeq, (f) => { if (f.type === "session_state") states2.push(f.state); });
+  expect(states2.at(-1)?.collaborationMode).toBe("plan");
+  detach2();
+  await pool.close(target.id);
+
+  // Explicit target.collaborationMode overrides disk read when provided
+  const s2 = await pool.open({ ...target, permissionMode: "default", collaborationMode: "default" });
+  expect(s2.state.collaborationMode).toBe("default");
+  await pool.close(target.id);
+
+  const s3 = await pool.open({ ...target, collaborationMode: "default" });
+  expect(s3.state.collaborationMode).toBe("default");
 });
 
 it("handles real Pi resume/approval, extension cancel, startup cancel, blocked session_start 502, and editor/confirm lifecycle", async () => {

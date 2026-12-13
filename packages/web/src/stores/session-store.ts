@@ -1,8 +1,8 @@
 import type {
-  PermissionMode, Project, RpcExtensionUIResponse, SessionListItem, SessionState, SlashCommandItem, ThinkingLevel,
+  CollaborationMode, PermissionMode, Project, RpcExtensionUIResponse, SessionListItem, SessionState, SlashCommandItem, ThinkingLevel,
 } from "@rspi/protocol";
 import { create } from "zustand";
-import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "@/protocol/event-router";
+import { dispatchServerMessage, extractCollaborationMode, extractPermissionMode, replayCustomEntries } from "@/protocol/event-router";
 import { ApiError, restApi, type McpStatusResponse, type RestApi } from "@/protocol/rest";
 import { SessionWsClient, type WsConnectionStatus } from "@/protocol/ws-client";
 import { useChatStore } from "@/stores/chat-store";
@@ -20,7 +20,8 @@ export interface SessionStoreState {
   projects: Project[]; activeProjectId: string | null; sessions: SessionListItem[]; activeSessionId: string | null;
   draftSessionId: string | null; connectionStatus: WsConnectionStatus; lastSeq: number | null; lastEntryId: string | null;
   sessionState: SessionState | null; slashCommands: SlashCommandItem[]; mcpSummary: McpSummary | null;
-  lastError: string | null; authRequired: boolean; initializing: boolean; draftPermissionMode: PermissionMode; draftFocusRevision: number;
+  lastError: string | null; authRequired: boolean; initializing: boolean; draftPermissionMode: PermissionMode;
+  draftCollaborationMode: CollaborationMode; draftFocusRevision: number;
   bootstrap(): Promise<void>; registerProject(rootPath: string, name?: string): Promise<Project | null>;
   removeProject(projectId: string): Promise<void>; trustProject(projectId: string, trusted: boolean): Promise<boolean>;
   loadMcpStatus(projectId?: string): Promise<McpStatusResponse>;
@@ -33,7 +34,8 @@ export interface SessionStoreState {
   abortRun(): boolean; respondUi(response: RpcExtensionUIResponse): boolean; compactSession(customInstructions?: string): Promise<boolean>;
   selectModel(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): Promise<boolean>;
   setThinkingLevel(level: ThinkingLevel): Promise<boolean>; setPermissionMode(mode: PermissionMode): Promise<boolean>;
-  clearError(): void; dispose(): void;
+  setCollaborationMode(mode: CollaborationMode): Promise<boolean>; approveProposedPlan(): Promise<boolean>;
+  focusComposer(): void; clearError(): void; dispose(): void;
 }
 
 interface TransportConfig { api: RestApi; WebSocketImpl?: typeof WebSocket; wsBaseUrl?: string; sidebarRefreshMs: number; }
@@ -162,7 +164,8 @@ async function hydrateProjectResources(pid: string, token: number, replayed: str
 
 const EMPTY_SESSION = {
   activeSessionId: null, draftSessionId: null, sessionState: null, slashCommands: [] as SlashCommandItem[],
-  connectionStatus: "idle" as WsConnectionStatus, lastSeq: null, lastEntryId: null, draftPermissionMode: "default" as PermissionMode,
+  connectionStatus: "idle" as WsConnectionStatus, lastSeq: null, lastEntryId: null,
+  draftPermissionMode: "default" as PermissionMode, draftCollaborationMode: "default" as CollaborationMode,
 };
 
 function resetActiveSession(clearProject = false) {
@@ -171,6 +174,7 @@ function resetActiveSession(clearProject = false) {
   cancelLoad(); noticeHistory = null; disconnectClient(); setCursorRef(null, null);
   useChatStore.getState().reset(); useUiRequestStore.getState().resetSessionState();
   if (clearProject) { usePlanStore.getState().reset(); useMapStore.getState().reset(); useWorkspaceStore.setState({ versions: Object.create(null), fileReference: null }); }
+  else usePlanStore.getState().resetSessionPlan();
 }
 
 const setPermission = (sid: string, mode: PermissionMode, clearDraft = false): void =>
@@ -179,6 +183,23 @@ const setPermission = (sid: string, mode: PermissionMode, clearDraft = false): v
     sessionState: s.activeSessionId === sid && s.sessionState ? { ...s.sessionState, permissionMode: mode } : s.sessionState,
     sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, permissionMode: mode } })),
   }));
+
+const setCollaboration = (sid: string, mode: CollaborationMode, clearDraft = false): void =>
+  useSessionStore.setState((s) => ({
+    ...(clearDraft ? { draftCollaborationMode: "default" as CollaborationMode } : {}),
+    sessionState: s.activeSessionId === sid && s.sessionState ? { ...s.sessionState, collaborationMode: mode } : s.sessionState,
+    sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, collaborationMode: mode } })),
+  }));
+
+const preserveModes = (next: SessionState, prev?: SessionState | null): SessionState => {
+  const permissionMode = next.permissionMode ?? prev?.permissionMode;
+  const collaborationMode = next.collaborationMode ?? prev?.collaborationMode;
+  return {
+    ...next,
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(collaborationMode ? { collaborationMode } : {}),
+  };
+};
 
 function connectSessionWebSocket(sessionId: string): void {
   disconnectClient();
@@ -231,6 +252,7 @@ function connectSessionWebSocket(sessionId: string): void {
         },
         onSessionRenamed: (sid, name) => useSessionStore.setState((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, name })) })),
         onPermissionMode: (sid, mode) => setPermission(sid, mode),
+        onCollaborationMode: (sid, mode) => setCollaboration(sid, mode),
         onCommandError: (lastError) => useSessionStore.setState({ lastError }),
         onRefreshSessions: () => void useSessionStore.getState().refreshSessions(),
         onCustomMessageEnd: () => noticeHistory?.request(),
@@ -390,6 +412,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     pendingCreate = null;
     if (get().activeSessionId === null) {
       sessGen += 1; pendingResume = null; draftModel = null; draftThinking = null;
+      usePlanStore.getState().resetSessionPlan();
       set((s) => ({ draftSessionId: null, lastError: null, draftFocusRevision: s.draftFocusRevision + 1 }));
       return;
     }
@@ -425,7 +448,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const noticeSync = createNoticeHistorySync(sessionId, transport.api, () => token === sessGen);
     noticeHistory = noticeSync;
     disconnectClient(); setCursorRef(null, null);
-    useChatStore.getState().reset(); useUiRequestStore.getState().resetSessionState();
+    useChatStore.getState().reset(); useUiRequestStore.getState().resetSessionState(); usePlanStore.getState().resetSessionPlan();
 
     const pid = get().activeProjectId, summary = get().sessions.find((x) => x.id === sessionId) ?? null;
     set({
@@ -444,7 +467,11 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const lastEntryId = entriesRes.entries.at(-1)?.id ?? null;
       noticeSync.seed(lastEntryId); setCursorRef(lastEntryId ? 0 : null, lastEntryId);
       const base = fresh?.state ?? summary?.state ?? { status: "reclaimed" as const };
-      const resolvedState: SessionState = { ...base, permissionMode: base.permissionMode ?? extractPermissionMode(entriesRes.entries) ?? "default" };
+      const resolvedState: SessionState = {
+        ...base,
+        permissionMode: base.permissionMode ?? extractPermissionMode(entriesRes.entries) ?? "default",
+        collaborationMode: base.collaborationMode ?? extractCollaborationMode(entriesRes.entries) ?? "default",
+      };
       const archived = Boolean(fresh?.archived ?? summary?.archived);
       if (archived || resolvedState.status === "reclaimed") {
         useChatStore.getState().settleToolCalls();
@@ -484,7 +511,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
 
   closeSession: (sid) => runApi("未能关闭对话，请重试", undefined, async () => {
     await transport.api.closeSession(sid);
-    if (get().activeSessionId === sid) { disconnectClient(); useChatStore.getState().clearStreamingDraft(); useChatStore.getState().settleToolCalls(); useUiRequestStore.getState().resetSessionState(); set({ connectionStatus: "dormant", sessionState: { status: "reclaimed", pendingUiCount: 0 } }); }
+    if (get().activeSessionId === sid) {
+      disconnectClient();
+      useChatStore.getState().clearStreamingDraft();
+      useChatStore.getState().settleToolCalls();
+      useUiRequestStore.getState().resetSessionState();
+      set((s) => ({ connectionStatus: "dormant", sessionState: preserveModes({ status: "reclaimed", pendingUiCount: 0 }, s.sessionState) }));
+    }
     set((s) => ({ sessions: patchItem(s.sessions, sid, (x) => ({ ...x, state: { ...x.state, status: "reclaimed", pendingUiCount: 0 } })) }));
   }),
 
@@ -521,7 +554,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       if (project !== projGen || req !== sessListReq) return;
       set((s) => {
         const sum = sessions.find((x) => x.id === s.activeSessionId);
-        if (canUpdate && !activeClient && selection === sessGen && activeState === s.sessionState) return { sessions, sessionState: sum?.state ?? s.sessionState };
+        if (canUpdate && !activeClient && selection === sessGen && activeState === s.sessionState) {
+          const nextState = sum ? preserveModes(sum.state, s.sessionState) : s.sessionState;
+          const nextSessions = sum && nextState && nextState !== sum.state
+            ? patchItem(sessions, sum.id, (x) => ({ ...x, state: nextState }))
+            : sessions;
+          return { sessions: nextSessions, sessionState: nextState };
+        }
         const cur = s.sessions.find((x) => x.id === s.activeSessionId);
         return !cur ? { sessions } : { sessions: sum ? patchItem(sessions, cur.id, (x) => ({ ...x, name: cur.name ?? x.name, state: cur.state })) : [cur, ...sessions] };
       });
@@ -559,6 +598,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         if (c.sendSetThinkingLevel(t)) set((s) => ({ sessionState: s.sessionState && { ...s.sessionState, thinkingLevel: t } }));
       }
       if (fromDraft && get().draftPermissionMode !== "default" && c.sendSetPermissionMode(get().draftPermissionMode)) setPermission(sid!, get().draftPermissionMode, true);
+      if (fromDraft && get().draftCollaborationMode === "plan" && c.sendSetCollaborationMode("plan")) setCollaboration(sid!, "plan", true);
       if (fromDraft && get().draftSessionId === sid) set({ draftSessionId: null });
       return c.sendPrompt(input);
     });
@@ -601,6 +641,26 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return sent;
     });
   },
+
+  setCollaborationMode(mode) {
+    const sid = get().activeSessionId;
+    if (!sid) { if (!get().activeProjectId) return Promise.resolve(false); set({ draftCollaborationMode: mode }); return Promise.resolve(true); }
+    return isArchived(sid) ? Promise.resolve(false) : withConnectedClient(sid, sessGen, "连接尚未就绪，暂无法切换规划模式", (c) => {
+      const sent = c.sendSetCollaborationMode(mode);
+      if (sent && get().sessionState?.status !== "running") setCollaboration(sid, mode);
+      return sent;
+    });
+  },
+
+  async approveProposedPlan() {
+    const sid = get().activeSessionId, sel = sessGen;
+    if (sid && isArchived(sid)) return false;
+    if (!(await get().setCollaborationMode("default"))) return false;
+    if (sel !== sessGen || get().activeSessionId !== sid) return false;
+    return get().sendPrompt({ text: "请按上述方案开始实施。" });
+  },
+
+  focusComposer: () => set((s) => ({ draftFocusRevision: s.draftFocusRevision + 1 })),
 
   clearError: () => set({ lastError: null }),
   dispose() {

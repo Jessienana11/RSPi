@@ -105,7 +105,7 @@ canvas[data-stage="workspace"] { opacity: .32; }
 .command-tools > div:first-child { min-width: 0; }
 .command-tools > div:last-child { margin-left: auto; }
 @container model-menu (width < 520px) {
-  .permission-choice > button > span:not([data-icon]), .queue-actions [data-icon] { display: none; }
+  .permission-choice > button > span:not([data-icon]), .plan-mode-toggle > span:not([data-icon]), .queue-actions [data-icon] { display: none; }
   .queue-actions button { padding-inline: 8px; }
 }
 @container model-menu (width < 410px) {

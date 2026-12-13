@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getProjectPaths } from "../paths.js";
 import { closeLedgers, openDatabase, withLedger, withTx } from "./index.js";
-import { readPlan, savePlan } from "../task-store.js";
+import { readTask, saveTask } from "../task-store.js";
 
 let directory: string, path: string;
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), "rspi-db-")); path = join(directory, "index.db"); });
@@ -196,7 +196,7 @@ test("migrates origin/main baseline v3 ledger to v4 preserving all data, indexes
   } finally { up2.close(); }
 });
 
-test("guards nested withTx, bounds statement cache, closes db on statSync failure, and commits savePlan before side effects", () => {
+test("guards nested withTx, bounds statement cache, closes db on statSync failure, and commits saveTask before side effects", () => {
   const dbPath = join(directory, "tx-guard.db");
   withTx(dbPath, (_, s) => {
     s("INSERT INTO tasks(task_id, goal, status) VALUES ('outer', 'ok', 'running')").run();
@@ -215,12 +215,13 @@ test("guards nested withTx, bounds statement cache, closes db on statSync failur
   expect(closeSpy).toHaveBeenCalled();
   vi.restoreAllMocks();
 
-  // savePlan does not append session entries or update optimistic snapshot if COMMIT fails
+  // saveTask does not append session entries if COMMIT fails
   const appended: Array<{ type: string; data: unknown }> = [];
   const writer = { appendEntry: (type: string, data: unknown) => appended.push({ type, data }) };
   const ctx = { cwd: directory, sessionManager: { getBranch: () => [] } };
-  const plan = savePlan(writer, ctx, { taskId: "t-commit", goal: "g1", status: "draft", inputs: [], revisions: [], steps: [] });
-  expect(appended.length).toBeGreaterThan(0);
+  const task = saveTask(writer, ctx, { taskId: "t-commit", goal: "g1", status: "running" });
+  expect(appended).toEqual([{ type: "rspi-task", data: { taskId: "t-commit", goal: "g1", status: "running" } }]);
+  expect(existsSync(join(directory, "outputs", "t-commit", "plan.json"))).toBe(false);
   appended.length = 0;
 
   const origExec = DatabaseSync.prototype.exec;
@@ -228,13 +229,17 @@ test("guards nested withTx, bounds statement cache, closes db on statSync failur
     if (sql === "COMMIT") throw new Error("simulated commit failure");
     return origExec.call(this, sql);
   });
-  plan.status = "approved";
-  expect(() => savePlan(writer, ctx, plan)).toThrow("simulated commit failure");
+  task.status = "done";
+  expect(() => saveTask(writer, ctx, task)).toThrow("simulated commit failure");
   expect(appended).toEqual([]);
   vi.restoreAllMocks();
 
-  // DB still holds old status and optimistic snapshot wasn't mutated to failed JSON
-  expect(readPlan(directory, "t-commit")?.status).toBe("draft");
-  expect(() => savePlan(writer, ctx, plan)).not.toThrow();
-  expect(readPlan(directory, "t-commit")?.status).toBe("approved");
+  // DB still holds old status until retry succeeds, and plan_json stays NULL
+  expect(readTask(directory, "t-commit")).toEqual({ taskId: "t-commit", goal: "g1", status: "running" });
+  expect(() => saveTask(writer, ctx, task)).not.toThrow();
+  expect(readTask(directory, "t-commit")).toEqual({ taskId: "t-commit", goal: "g1", status: "done" });
+  expect(appended).toEqual([{ type: "rspi-task", data: { taskId: "t-commit", goal: "g1", status: "done" } }]);
+  withLedger(getProjectPaths(directory).dbPath, true, (_, s) => {
+    expect(s("SELECT plan_json FROM tasks WHERE task_id=?").get("t-commit")).toEqual({ plan_json: null });
+  });
 });

@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { upsertAsset } from "@rspi/core";
-import { savePlan } from "@rspi/core/tasks";
+import { saveTask } from "@rspi/core/tasks";
 import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
 import assets from "./index.js";
 
@@ -11,7 +11,7 @@ let cwd: string;
 beforeEach(async () => { cwd = tmp.create("rspi-asset-"); const a = join(cwd, "agent"); await mkdir(a); vi.stubEnv("PI_CODING_AGENT_DIR", a); });
 afterEach(() => { vi.unstubAllEnvs(); tmp.clean(); });
 
-it("registers asset tools, annotates metadata, guards geo_view role, and injects task/plan assets into rspi_assets", async () => {
+it("registers asset tools, annotates metadata, guards geo_view role, and injects project or task assets into rspi_assets", async () => {
   const h = extensionHarness(assets, cwd);
   expect(new Set(h.tools.keys())).toEqual(new Set(["asset_list", "asset_info", "asset_annotate"]));
   for (const [f, c] of [["scene.tif", "abc"], ["preview.png", "png"], ["out.tif", "out"], ["other.tif", "other"]]) await writeFile(join(cwd, f), c);
@@ -28,12 +28,31 @@ it("registers asset tools, annotates metadata, guards geo_view role, and injects
   await expect(h.run("asset_annotate", { asset: view.assetId, dataRole: "quantitative" })).rejects.toThrow(/display_only/);
 
   const unrelated = upsertAsset(cwd, { kind: "other", localPath: "other.tif" });
-  savePlan(h.writer, h.ctx, { taskId: "t-1", goal: "指数计算", status: "approved", inputs: [reg.assetId], revisions: [], steps: [{ id: "s1", title: "计算", executor: "main", dependsOn: [], status: "pending" }] });
+
+  // Without an active task (e.g. Plan Mode exploration), registered project assets are injected
+  const planPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await h.emit("before_agent_start", planPrompt);
+  for (const s of [reg.assetId, "EPSG:32650", "2b uint16", "100x80", view.assetId, unrelated.assetId]) expect(planPrompt.systemPromptOptions.sections.rspi_assets).toContain(s);
+
+  // With an active task that has associated assets, only task assets are injected
+  saveTask(h.writer, h.ctx, { taskId: "t-1", goal: "指数计算", status: "running" });
   const taskAsset = upsertAsset(cwd, { taskId: "t-1", kind: "raster", localPath: "out.tif", dataRole: "quantitative" });
-  const prompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
-  await h.emit("before_agent_start", prompt);
-  for (const s of [reg.assetId, "EPSG:32650", "2b uint16", "100x80", taskAsset.assetId]) expect(prompt.systemPromptOptions.sections.rspi_assets).toContain(s);
-  expect(prompt.systemPromptOptions.sections.rspi_assets).not.toContain(unrelated.assetId);
+  const taskPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await h.emit("before_agent_start", taskPrompt);
+  expect(taskPrompt.systemPromptOptions.sections.rspi_assets).toContain(taskAsset.assetId);
+  expect(taskPrompt.systemPromptOptions.sections.rspi_assets).not.toContain(unrelated.assetId);
+
+  saveTask(h.writer, h.ctx, { taskId: "t-1", goal: "指数计算", status: "done" });
+  const nextPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await h.emit("before_agent_start", nextPrompt);
+  expect(nextPrompt.systemPromptOptions.sections.rspi_assets).toContain(unrelated.assetId);
+
+  // Caps injected project assets at 40 entries
+  const hCap = extensionHarness(assets, cwd);
+  for (let i = 0; i < 45; i++) upsertAsset(cwd, { kind: "other", notes: `item-${i}` });
+  const capPrompt = { systemPromptOptions: { sections: {} as Record<string, string> } };
+  await hCap.emit("before_agent_start", capPrompt);
+  expect(capPrompt.systemPromptOptions.sections.rspi_assets.split("\n")).toHaveLength(40);
 });
 
 it("blocks display_only/geo_view in quantitative tools while allowing viewing tools, output fields, and external paths", async () => {

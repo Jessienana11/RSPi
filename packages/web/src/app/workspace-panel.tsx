@@ -7,11 +7,10 @@ import { DEFAULT_WORKSPACE_WIDTH } from "@/stores/layout-store";
 import { useSessionStore } from "@/stores/session-store";
 
 const MapPanel = lazy(() => import("@/map/map-panel").then((m) => ({ default: m.MapPanel })));
-const PlanPanel = lazy(() => import("@/panels/plan-panel").then((m) => ({ default: m.PlanPanel })));
 const FilePanel = lazy(() => import("@/panels/file-panel").then((m) => ({ default: m.FilePanel })));
 const ReportPanel = lazy(() => import("@/panels/report-panel").then((m) => ({ default: m.ReportPanel })));
 
-const tabs = [["map", "地图"], ["plan", "计划"], ["files", "文件"], ["report", "报告"]] as const;
+const tabs = [["map", "地图"], ["files", "文件"], ["report", "报告"]] as const;
 export type WorkspaceTabId = (typeof tabs)[number][0];
 
 export interface WorkspacePanelProps {
@@ -42,7 +41,6 @@ export function WorkspacePanel({ width = DEFAULT_WORKSPACE_WIDTH, onClose, activ
           ) : (
             <Suspense fallback={<div className="flex h-full items-center justify-center p-6 text-muted-foreground"><Loader2 className="animate-spin" aria-label="加载中" /></div>}>
               {activeTab === "map" && <MapPanel projectId={projectId} />}
-              {activeTab === "plan" && <PlanPanel projectId={projectId} />}
               {activeTab === "files" && <FilePanel projectId={projectId} onOpenMap={() => onTabChange("map")} />}
               {activeTab === "report" && <ReportPanel projectId={projectId} />}
             </Suspense>

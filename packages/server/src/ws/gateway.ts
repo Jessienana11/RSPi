@@ -15,6 +15,7 @@ const commands = Type.Union([
   Type.Object({ type: Type.Literal("set_model"), id: rpcId, provider: text, modelId: text, thinkingLevel: Type.Optional(thinkingLevel) }, closed),
   Type.Object({ type: Type.Literal("set_thinking_level"), id: rpcId, level: thinkingLevel }, closed),
   Type.Object({ type: Type.Literal("set_permission_mode"), mode: Type.Union([Type.Literal("default"), Type.Literal("yolo")]) }, closed),
+  Type.Object({ type: Type.Literal("set_collaboration_mode"), mode: Type.Union([Type.Literal("default"), Type.Literal("plan")]) }, closed),
   Type.Object({ type: Type.Literal("compact"), id: rpcId, customInstructions: Type.Optional(Type.String()) }, closed),
   Type.Object({ type: Type.Literal("ui_response"), response: Type.Union([Type.Object({ ...uiId, value: Type.String() }, closed), Type.Object({ ...uiId, confirmed: Type.Boolean() }, closed), Type.Object({ ...uiId, cancelled: Type.Literal(true) }, closed)]) }, closed),
 ]);

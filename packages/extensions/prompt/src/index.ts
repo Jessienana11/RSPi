@@ -15,7 +15,7 @@ export default function promptExtension(pi: ExtensionAPI) {
     const lines = [
       "Response language: " + configFor(ctx).language,
       isChild ? "Step directory: " + (process.env.RSPI_STEP_DIR ?? "") : "Role: parent session",
-      ...(isChild ? [] : ["Parent workflow: inspect input imagery before calling plan_create, dispatch approved independent steps with dispatch to available subagent roles when appropriate, and deliver final findings with report_write."]),
+      ...(isChild ? [] : ["Parent workflow: inspect input imagery first, track multi-step execution progress with update_plan when helpful, run independent subtasks in parallel with dispatch when appropriate, and deliver final findings with report_write."]),
     ];
     event.systemPromptOptions.sections.rspi_env = lines.join("\n");
   });

@@ -19,7 +19,7 @@ export function TaskSelector({ projectId, trailing }: { projectId: string; trail
     void loadTaskDetail(restApi, projectId, taskId, () => active && useSessionStore.getState().activeProjectId === projectId).catch((r) => {
       if (!active) return;
       const st = usePlanStore.getState();
-      if (!(r instanceof ApiError && r.status === 404 && (st.plansByTaskId[taskId] || st.reportsByTaskId[taskId]))) setError(errorMessage(r));
+      if (!(r instanceof ApiError && r.status === 404 && st.reportsByTaskId[taskId])) setError(errorMessage(r));
     });
     return () => { active = false; };
   }, [projectId, taskId]);

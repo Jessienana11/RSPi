@@ -57,7 +57,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (cmd.type === "get_commands") {
     reply({
       commands: [
-        { name: "plan", description: "切换只读规划模式", source: "extension", sourceInfo: { path: "plan" } },
+        { name: "plan", description: "切换规划模式", source: "extension", sourceInfo: { path: "plan" } },
       ],
     });
   }
@@ -98,6 +98,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (cmd.message === "/yolo yolo" || cmd.message === "/yolo default") {
       const mode = cmd.message.endsWith("yolo") ? "yolo" : "default";
       const entry = { type: "custom", customType: "rspi-permission", data: { mode }, id: String(entries.length + 1), parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString() };
+      entries.push(entry);
+      emit({ type: "entry_appended", entry });
+      reply({ disposition: "handled" });
+    } else if (cmd.message === "/plan on" || cmd.message === "/plan off" || cmd.message === "/plan plan" || cmd.message === "/plan default") {
+      const mode = cmd.message.endsWith("on") || cmd.message.endsWith("plan") ? "plan" : "default";
+      const entry = { type: "custom", customType: "rspi-mode", data: { mode }, id: String(entries.length + 1), parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString() };
       entries.push(entry);
       emit({ type: "entry_appended", entry });
       reply({ disposition: "handled" });

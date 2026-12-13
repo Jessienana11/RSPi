@@ -2,7 +2,7 @@ import { symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { bashAllowed, defaultConfig, permissionFor, planningAllowsTool } from "@rspi/core";
+import { bashAllowed, defaultConfig, permissionFor } from "@rspi/core";
 import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
 import permission from "./index.js";
 
@@ -11,7 +11,7 @@ let cwd: string;
 beforeEach(() => { cwd = tmp.create("rspi-approval-"); });
 afterEach(() => { vi.unstubAllEnvs(); tmp.clean(); });
 
-it("enforces bashAllowlist metacharacters, path confinement, rule priority, MCP annotations, subagent & planning guards", () => {
+it("enforces bashAllowlist metacharacters, path confinement, rule priority, MCP annotations, and subagent guards", () => {
   writeFileSync(join(cwd, "a b.txt"), "hi"); writeFileSync(join(cwd, "ok.txt"), "ok"); symlinkSync(tmpdir(), join(cwd, "outside"));
   expect(bashAllowed(cwd, 'cat "a b.txt"', ["cat"])).toBe(true);
   for (const bad of [";", "&", "|", "`", "$", "(", ")", "<", ">", "\n"].map((c) => "cat a" + c + "b").concat([
@@ -44,13 +44,6 @@ it("enforces bashAllowlist metacharacters, path confinement, rule priority, MCP 
   vi.stubEnv("RSPI_STEP_DIR", "../escape"); expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, cfg)).toBe("deny");
   vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1"); expect(permissionFor(cwd, "edit", { path: "outputs/t1/steps/s1/a.txt" }, cfg)).toBe("allow");
   vi.unstubAllEnvs();
-
-  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, cfg, { readOnlyHint: true })).toBe(true);
-  expect(planningAllowsTool(cwd, "read_mcp_resource", {}, cfg, { readOnlyHint: true, destructiveHint: true })).toBe(false);
-  expect(planningAllowsTool(cwd, "list_mcp_resources", {}, cfg)).toBe(false);
-  expect(planningAllowsTool(cwd, "bash", { command: "cat ok.txt" }, cfg)).toBe(true);
-  expect(planningAllowsTool(cwd, "bash", { command: "rm ok.txt" }, cfg)).toBe(false);
-  expect(planningAllowsTool(cwd, "codemode", {}, cfg)).toBe(true);
 });
 
 it("handles RPC confirmation, persisted /yolo session restore, and ignores yolo in subagent", async () => {

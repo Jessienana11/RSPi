@@ -1,6 +1,6 @@
-import type { ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
+import type { CollaborationMode, ContextUsage, PermissionMode, SlashCommandItem, ThinkingLevel } from "@rspi/protocol";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, File as FileIcon, FileImage, ListPlus, Loader2, Plus, Square, X, Zap } from "@/components/icons";
+import { ArrowUp, ClipboardCheck, File as FileIcon, FileImage, ListPlus, Loader2, Plus, Square, X, Zap } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/ui/glass-panel";
@@ -45,11 +45,12 @@ export interface ComposerProps {
   variant?: "docked" | "floating"; isRunning: boolean; isDormant?: boolean; disabled: boolean;
   projectId?: string | null; sessionId?: string | null; draftSessionId?: string | null; focusTrigger?: number;
   currentModel?: { provider: string; modelId: string } | null; thinkingLevel?: ThinkingLevel;
-  availableThinkingLevels?: readonly ThinkingLevel[]; permissionMode?: PermissionMode;
+  availableThinkingLevels?: readonly ThinkingLevel[]; permissionMode?: PermissionMode; collaborationMode?: CollaborationMode;
   contextUsage?: ContextUsage; slashCommands?: readonly SlashCommandItem[]; allowReferenceFiles?: boolean;
   onSelectModel?: (provider: string, modelId: string) => Promise<boolean> | boolean;
   onSelectThinkingLevel?: (level: ThinkingLevel) => Promise<boolean> | boolean;
   onSelectPermissionMode?: (mode: PermissionMode) => Promise<boolean> | boolean;
+  onSelectCollaborationMode?: (mode: CollaborationMode) => Promise<boolean> | boolean;
   onSend: (input: SendPromptInput) => Promise<boolean> | boolean;
   onCompact?: (customInstructions?: string) => Promise<boolean> | boolean;
   onAbort: () => void;
@@ -85,8 +86,8 @@ function useComposerPosition(variant: ComposerProps["variant"]) {
 
 export function Composer({
   variant = "docked", isRunning, disabled, projectId, sessionId, draftSessionId, focusTrigger,
-  currentModel, thinkingLevel, availableThinkingLevels, permissionMode = "default", contextUsage,
-  slashCommands = [], allowReferenceFiles = false, onSelectModel, onSelectThinkingLevel, onSelectPermissionMode, onSend, onCompact, onAbort,
+  currentModel, thinkingLevel, availableThinkingLevels, permissionMode = "default", collaborationMode = "default", contextUsage,
+  slashCommands = [], allowReferenceFiles = false, onSelectModel, onSelectThinkingLevel, onSelectPermissionMode, onSelectCollaborationMode, onSend, onCompact, onAbort,
 }: ComposerProps) {
   const [draft, setDraft] = useState({ text: "" }), { text } = draft;
   const [sending, setSending] = useState(false), [dismissed, setDismissed] = useState(false);
@@ -141,15 +142,16 @@ export function Composer({
     } finally { if (rev === targetRev.current) setSending(false); }
   };
 
-  const selectCommand = (cmd: ResolvedSlashCommand, prefill = false) => {
+  const selectCommand = (cmd: ResolvedSlashCommand) => {
     setPlusOpen(false);
-    if (!prefill && cmd.mode === "execute") {
-      if (sending) return;
-      const d = { text: `/${cmd.name}` }; setDraft(d); setDismissed(true);
-      void executePayload(d, isRunning ? "followUp" : undefined, []); return;
-    }
     setDraft({ text: `/${cmd.name} ` }); setDismissed(true);
     requestAnimationFrame(() => { const el = textareaRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+  };
+
+  const isPlanMode = collaborationMode === "plan";
+  const toggleCollaborationMode = () => {
+    if (disabled || !onSelectCollaborationMode) return;
+    void onSelectCollaborationMode(isPlanMode ? "default" : "plan");
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -158,8 +160,12 @@ export function Composer({
       if (e.key === "Escape") { e.preventDefault(); setDismissed(true); setPlusOpen(false); return; }
       if (filtered.length > 0) {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + filtered.length) % filtered.length); return; }
-        if (e.key === "Tab" || enter) { e.preventDefault(); selectCommand(filtered[activeIdx] ?? filtered[0], e.key === "Tab"); return; }
+        if (e.key === "Tab" || enter) { e.preventDefault(); selectCommand(filtered[activeIdx] ?? filtered[0]); return; }
       } else if (enter) { e.preventDefault(); return; }
+    } else if (!disabled && e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      toggleCollaborationMode();
+      return;
     }
     if (enter) { e.preventDefault(); void executePayload(draft, isRunning ? "followUp" : undefined, files); }
   };
@@ -239,9 +245,23 @@ export function Composer({
                   <ContextRing percent={ctxPct} /><span>{ctxPct.toFixed(0)}%</span>
                 </button>
               )}
-              {Object.entries(statuses).map(([k, label]) => <Badge key={k} variant="secondary" className="truncate">{label}</Badge>)}
+              {Object.entries(statuses).filter(([k]) => k !== "rspi-mode").map(([k, label]) => <Badge key={k} variant="secondary" className="truncate">{label}</Badge>)}
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={disabled}
+                aria-pressed={isPlanMode}
+                aria-label="规划模式"
+                title={isPlanMode ? "退出规划模式 (Shift+Tab)" : "开启规划模式 (Shift+Tab)"}
+                onClick={toggleCollaborationMode}
+                className={cn(
+                  "plan-mode-toggle inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-sm transition-colors hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-strong disabled:cursor-not-allowed disabled:opacity-40",
+                  isPlanMode ? "bg-fill font-medium text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ClipboardCheck /><span>规划模式</span>
+              </button>
               <PermissionModeButton mode={permissionMode} disabled={disabled} onChange={(m) => (onSelectPermissionMode ? onSelectPermissionMode(m) : false)} />
               {isRunning && canSubmit && (
                 <div className="queue-actions flex items-center gap-1">
@@ -259,7 +279,7 @@ export function Composer({
         </GlassPanel>
 
         {menu.present && (
-          <SlashCommandMenu closing={!menuOpen} commands={filtered} activeIndex={activeIdx} onHighlight={setActiveIdx} onSelect={(c) => selectCommand(c, false)}
+          <SlashCommandMenu closing={!menuOpen} commands={filtered} activeIndex={activeIdx} onHighlight={setActiveIdx} onSelect={selectCommand}
             showUploadAction={plusOpen} uploadDisabled={!projectId || uploading > 0} onUploadClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
             onReferenceClick={allowReferenceFiles && projectId ? () => { setPlusOpen(false); setRefOpen(true); } : undefined} onClose={() => setPlusOpen(false)} />
         )}

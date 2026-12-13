@@ -1,6 +1,7 @@
 import type { InteractiveUiRequest, WireUiRequest } from "@rspi/protocol";
 import { beforeEach, describe, expect, test } from "vitest";
-import { isPlanConfirmation, useUiRequestStore } from "./ui-request-store.js";
+import { parseUserInputRequest } from "@/dialogs/user-input-card";
+import { useUiRequestStore } from "./ui-request-store.js";
 
 const confirmReq = (id: string, title = id, message = id): InteractiveUiRequest =>
   ({ type: "extension_ui_request", id, method: "confirm", title, message });
@@ -63,10 +64,21 @@ describe("useUiRequestStore", () => {
     expect(useUiRequestStore.getState()).toMatchObject({ statuses: {}, widgets: {}, editorPrefill: null });
   });
 
-  test("isPlanConfirmation 精确区分计划确认与其他交互", () => {
-    expect(isPlanConfirmation({ type: "extension_ui_request", id: "p1", method: "select", title: "确认执行方案 (20261126-flood)", options: ["执行", "修改", "取消"] })).toBe(true);
-    expect(isPlanConfirmation({ type: "extension_ui_request", id: "p2", method: "select", title: "Task t-99 confirmation", options: ["Proceed", "Revise"] }, ["t-99"])).toBe(true);
-    expect(isPlanConfirmation({ type: "extension_ui_request", id: "g1", method: "select", title: "选择波段组合", options: ["真彩色 (4-3-2)", "假彩色 (8-4-3)"] })).toBe(false);
-    expect(isPlanConfirmation(confirmReq("c1", "执行计划？", "确认"))).toBe(false);
+  test("parseUserInputRequest 精确识别结构化澄清请求并忽略普通 editor 或非法载荷", () => {
+    const valid = parseUserInputRequest({
+      type: "extension_ui_request", id: "q1", method: "editor", title: "需要确认方案细节",
+      prefill: JSON.stringify({
+        kind: "rspi-user-input",
+        questions: [{ id: "scope", header: "范围", question: "分析范围是哪里？", options: [{ label: "全幅 (Recommended)", description: "覆盖整景影像" }] }],
+      }),
+    });
+    expect(valid).toEqual({
+      kind: "rspi-user-input",
+      questions: [{ id: "scope", header: "范围", question: "分析范围是哪里？", options: [{ label: "全幅 (Recommended)", description: "覆盖整景影像" }], isOther: true }],
+    });
+    expect(parseUserInputRequest({ type: "extension_ui_request", id: "e1", method: "editor", title: "普通编辑", prefill: "plain text" })).toBeNull();
+    expect(parseUserInputRequest({ type: "extension_ui_request", id: "e2", method: "editor", title: "其他 JSON", prefill: '{"kind":"other"}' })).toBeNull();
+    expect(parseUserInputRequest({ type: "extension_ui_request", id: "s1", method: "select", title: "选择", options: ["A", "B"] })).toBeNull();
+    expect(parseUserInputRequest(confirmReq("c1", "确认", "继续？"))).toBeNull();
   });
 });

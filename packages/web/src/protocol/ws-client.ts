@@ -1,5 +1,5 @@
 import {
-  MAX_WS_CLIENT_MESSAGE_BYTES, type PermissionMode, type RpcExtensionUIResponse,
+  MAX_WS_CLIENT_MESSAGE_BYTES, type CollaborationMode, type PermissionMode, type RpcExtensionUIResponse,
   type ThinkingLevel, type WsClientMessage, type WsServerMessage,
 } from "@rspi/protocol";
 
@@ -162,5 +162,6 @@ export class SessionWsClient {
   sendSetModel = (provider: string, modelId: string, thinkingLevel?: ThinkingLevel) => this.send({ type: "set_model", provider, modelId, thinkingLevel });
   sendSetThinkingLevel = (level: ThinkingLevel) => this.send({ type: "set_thinking_level", level });
   sendSetPermissionMode = (mode: PermissionMode) => this.send({ type: "set_permission_mode", mode });
+  sendSetCollaborationMode = (mode: CollaborationMode) => this.send({ type: "set_collaboration_mode", mode });
   sendCompact = (customInstructions?: string) => this.send(customInstructions !== undefined ? { type: "compact", customInstructions } : { type: "compact" });
 }

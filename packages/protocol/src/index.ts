@@ -2,19 +2,26 @@ import type {
   ContextUsage, CustomEntry, JsonAgentSessionEvent, RpcCommand,
   RpcExtensionUIRequest, RpcExtensionUIResponse, RpcSessionState, SessionEntry, SessionStats,
 } from "@earendil-works/pi-coding-agent";
-import type { GeoAsset, Plan, SessionSummary } from "./domain.js";
+import type { ChecklistState, CollaborationMode, GeoAsset, ProposedPlanRecord, SessionSummary, TaskStatus } from "./domain.js";
 
 export const MAX_WS_CLIENT_MESSAGE_BYTES = 16 * 1024 * 1024;
-export type { GeoAsset, Plan, PlanStep, Project, SessionSummary, SlashCommandItem } from "./domain.js";
+export { splitProposedPlanBlocks } from "./proposed-plan.js";
+export type {
+  ChecklistState, ChecklistStep, ChecklistStepStatus, CollaborationMode, GeoAsset,
+  Project, ProposedPlanRecord, SessionSummary, SlashCommandItem, TaskRecord, TaskStatus,
+  UserInputOption, UserInputQuestion, UserInputRequestPayload, UserInputResponsePayload,
+} from "./domain.js";
 export type { ContextUsage, JsonAgentSessionEvent, RpcExtensionUIResponse, SessionEntry, SessionStats };
 export type ThinkingLevel = RpcSessionState["thinkingLevel"];
 export type PermissionMode = "default" | "yolo";
 
 export interface RspiEntryData {
-  "rspi-plan": Plan;
   "rspi-asset": GeoAsset;
-  "rspi-task": { taskId: string; goal?: string; status: Plan["status"] };
-  "rspi-report": { taskId: string; path: string; summary: string; artifacts?: string[] };
+  "rspi-task": { taskId: string; goal?: string; status: TaskStatus };
+  "rspi-mode": { mode: CollaborationMode };
+  "rspi-checklist": ChecklistState;
+  "rspi-proposed-plan": ProposedPlanRecord;
+  "rspi-report": { taskId: string; path: string; summary: string; artifacts?: string[]; evidenceIds?: string[] };
   "rspi-files": { paths: string[] };
   "rspi-memory": { path: string; scope?: "project" | "global" };
   "rspi-settings": { section: "models" | "agents" | "permissions" | "mcp" | "skills" | "map" | "project-trust" };
@@ -28,6 +35,7 @@ export interface SessionState {
   status: "running" | "idle" | "reclaimed"; pendingUiCount?: number;
   model?: { provider: string; modelId: string }; thinkingLevel?: ThinkingLevel;
   availableThinkingLevels?: ThinkingLevel[]; permissionMode?: PermissionMode;
+  collaborationMode?: CollaborationMode;
   contextUsage?: ContextUsage; usage?: Pick<SessionStats, "tokens" | "cost">;
 }
 export type SessionListItem = SessionSummary & { state: SessionState };
@@ -54,4 +62,5 @@ export type WsClientMessage =
   | Extract<RpcCommand, { type: "abort" | "set_thinking_level" | "compact" }>
   | (Extract<RpcCommand, { type: "set_model" }> & { thinkingLevel?: ThinkingLevel })
   | { type: "set_permission_mode"; mode: PermissionMode }
+  | { type: "set_collaboration_mode"; mode: CollaborationMode }
   | { type: "ui_response"; response: RpcExtensionUIResponse };

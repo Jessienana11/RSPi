@@ -79,11 +79,11 @@ export function ledgerRoutes(getProject: (id: string) => Promise<Project>, dataR
     const { rootPath } = await getProject(c.req.param("pid")), id = c.req.param("tid");
     let dir: string;
     try { dir = getTaskDir(rootPath, id); } catch { throw new HTTPException(400, { message: "无效的任务 ID" }); }
-    const row = await queryLedger(rootPath, (db) => db.prepare("SELECT goal,status,plan_json FROM tasks WHERE task_id=?").get(id));
+    const row = await queryLedger(rootPath, (db) => db.prepare("SELECT goal,status FROM tasks WHERE task_id=?").get(id));
     if (!row) throw new HTTPException(404, { message: "未找到记录" });
     const taskDir = await optional(() => resolveAllowedFile(rootPath, dir));
-    const [plan, manifest] = taskDir ? await Promise.all([taskDoc(rootPath, taskDir, "plan.json"), taskDoc(rootPath, taskDir, "manifest.json")]) : [];
-    return c.json({ taskId: id, goal: row.goal, status: row.status, plan: plan ?? (row.plan_json ? JSON.parse(String(row.plan_json)) : null), manifest: manifest ?? null });
+    const manifest = taskDir ? await taskDoc(rootPath, taskDir, "manifest.json") : undefined;
+    return c.json({ taskId: id, goal: row.goal, status: row.status, manifest: manifest ?? null });
   });
   for (const mode of ["overview", "window"] as const) {
     app.get("/views/" + mode, async (c) => {

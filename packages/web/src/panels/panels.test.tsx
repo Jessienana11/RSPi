@@ -1,4 +1,4 @@
-import type { Plan, SessionEntry } from "@rspi/protocol";
+import type { SessionEntry, TaskRecord } from "@rspi/protocol";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
@@ -16,19 +16,11 @@ import { usePlanStore } from "@/stores/plan-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { FilePanel } from "./file-panel";
-import { layoutPlanDag, PlanPanel } from "./plan-panel";
 import { ReportPanel } from "./report-panel";
 import { SettingsPanel } from "./settings-panel";
 import { useResource } from "./use-resource";
 
-const PLAN: Plan = {
-  taskId: "t1", goal: "水体分析", status: "running", inputs: [],
-  steps: [
-    { id: "s1", title: "读取影像", status: "done", executor: "main", dependsOn: [] },
-    { id: "s2", title: "分割", status: "running", executor: "rs-analyst", dependsOn: ["s1"], metrics: { startedAt: "2026-10-20T01:01:01Z", endedAt: "2026-10-20T01:01:04Z", tokens: 500 } },
-  ],
-  revisions: [{ at: "2026-10-20", reason: "更新范围", diff: "新增步骤" }],
-};
+const TASK: TaskRecord = { taskId: "t1", goal: "水体分析", status: "running" };
 
 const customEntry = (customType: string, data: unknown): SessionEntry => ({ type: "custom", customType, data, id: customType, parentId: null, timestamp: "2026-10-20T00:00:00Z" }) as SessionEntry;
 const mkProvider = (o: Partial<AddedProviderSummary> & { id: string; name: string }): AddedProviderSummary => ({ kind: "custom", baseUrl: "http://127.0.0.1:8000/v1", hasApiKey: false, headerKeys: [], builtinModelCount: 0, customModels: [], totalModelCount: 1, ...o });
@@ -64,9 +56,10 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-test("工作面板仅渲染 4 个无资产标签页；REST 上传使用 multipart 并逐段编码路径", async () => {
-  render(<WorkspacePanel activeTab="plan" onTabChange={vi.fn()} />);
-  expect(screen.getAllByRole("tab").map((el) => el.textContent)).toEqual(["地图", "计划", "文件", "报告"]);
+test("工作面板精简为 3 个标签页（地图/文件/报告）；REST 上传使用 multipart 并逐段编码路径", async () => {
+  render(<WorkspacePanel activeTab="map" onTabChange={vi.fn()} />);
+  expect(screen.getAllByRole("tab").map((el) => el.textContent)).toEqual(["地图", "文件", "报告"]);
+  expect(screen.queryByRole("tab", { name: "计划" })).toBeNull();
   expect(screen.queryByRole("tab", { name: "资产" })).toBeNull();
 
   const fetcher = vi.fn<typeof fetch>(async () => new Response('{"path":"inputs/a.tif"}'));
@@ -127,7 +120,7 @@ test("FilePanel 支持地图直开、引用、拖入上传、删除同步清图�
   expect(screen.getAllByRole("button", { name: "引用" }).length).toBeLessThan(40);
 });
 
-test("MapPanel 图层移除/清空、PlanPanel DAG/环路布局与实时更新、ReportPanel Markdown 与安全链接", async () => {
+test("MapPanel 图层移除/清空与 ReportPanel Markdown 与安全链接", async () => {
   const user = userEvent.setup();
   openMapFile("inputs/scene1.tif");
   openMapFile("inputs/roi.geojson");
@@ -138,29 +131,9 @@ test("MapPanel 图层移除/清空、PlanPanel DAG/环路布局与实时更新�
   expect(useMapStore.getState().layers).toEqual([]);
   unmount();
 
-  // 环路 DAG 节点不塌陷到列 0
-  const cyclic = layoutPlanDag([
-    { id: "a", title: "A", status: "done", executor: "main", dependsOn: [] },
-    { id: "b", title: "B", status: "done", executor: "main", dependsOn: ["a"] },
-    { id: "c", title: "C", status: "pending", executor: "main", dependsOn: ["b", "d"] },
-    { id: "d", title: "D", status: "pending", executor: "main", dependsOn: ["c"] },
-  ]);
-  expect(cyclic.levels.get("c")).toBeGreaterThanOrEqual(2);
-  expect(cyclic.levels.get("d")).toBeGreaterThanOrEqual(2);
-
-  vi.spyOn(restApi, "getTask").mockResolvedValue({ ...PLAN, plan: PLAN, manifest: { report: { path: "outputs/t1/report.md", summary: "执行摘要", artifacts: ["outputs/t1/result.tif"] } } });
+  vi.spyOn(restApi, "getTask").mockResolvedValue({ ...TASK, manifest: { report: { path: "outputs/t1/report.md", summary: "执行摘要", artifacts: ["outputs/t1/result.tif"] } } });
   vi.spyOn(restApi, "readFile").mockResolvedValue("# 监测结果\n\n![预览](figures/map.png) [无效](javascript:evil)\n\n- 面积增加");
-  replayCustomEntries([customEntry("rspi-plan", PLAN)]);
-  const planView = render(<PlanPanel projectId="p1" />);
-  expect(screen.getByRole("img", { name: "步骤依赖关系图" }).querySelectorAll("path[marker-end]")).toHaveLength(1);
-  expect(screen.getByText(/3 秒/)).toBeVisible();
-  expect(screen.getByText(/500 token/)).toBeVisible();
-  expect(screen.getByText("更新范围")).toBeInTheDocument();
-  await act(async () => replayCustomEntries([customEntry("rspi-plan", { ...PLAN, steps: [{ ...PLAN.steps[0], result: { summary: "已核验结果", assets: [] } }] })], "live"));
-  expect(screen.getByText("已核验结果")).toBeVisible();
-  planView.unmount();
-
-  usePlanStore.getState().hydrateTasks([PLAN]);
+  usePlanStore.getState().hydrateTasks([TASK]);
   render(<ReportPanel projectId="p1" />);
   expect(await screen.findByRole("heading", { name: "监测结果" })).toBeVisible();
   expect(screen.getByRole("img", { name: "预览" })).toHaveAttribute("src", "/api/files/p1/outputs/t1/figures/map.png");
@@ -186,8 +159,13 @@ test("专用工具卡与 project_change 局部失效", async () => {
   rerender(<ToolCardHost toolCall={{ ...base, status: "done", name: "geo_inspect", result: { details: { assetId: "a1", kind: "raster", spatial: { crs: "EPSG:32615", width: 16, height: 16 } } } }} />);
   expect(screen.getByText("EPSG:32615")).toBeVisible();
   expect(screen.queryByRole("button", { name: "查看资产详情" })).toBeNull();
-  rerender(<ToolCardHost toolCall={{ ...base, status: "done", name: "plan_update", result: { details: PLAN } }} />);
-  expect(screen.getByText(/s2 · 分割/)).toBeVisible();
+  rerender(<ToolCardHost toolCall={{ ...base, status: "done", name: "update_plan", result: { details: { explanation: "已完成勘查，进入水体提取", plan: [{ step: "读取影像", status: "completed" }, { step: "计算 MNDWI", status: "in_progress" }, { step: "输出报告", status: "pending" }] } } }} />);
+  expect(screen.getByText("更新执行清单")).toBeVisible();
+  expect(screen.getByText("已更新清单 · 1/3")).toBeVisible();
+  expect(screen.getByText("已完成勘查，进入水体提取")).toBeVisible();
+  expect(screen.getByText("计算 MNDWI")).toBeVisible();
+  rerender(<ToolCardHost toolCall={{ ...base, status: "done", name: "request_user_input", result: { content: [] } }} />);
+  expect(screen.getByText("向用户澄清需求")).toBeVisible();
   rerender(<ToolCardHost toolCall={{ ...base, status: "done", name: "mcp__lab__inspect", result: { structuredContent: { pixels: 64 }, content: [{ type: "text", text: '[Resource https://example.org/results/a.tif "分割结果"]' }] } }} />);
   expect(screen.getByRole("link", { name: "分割结果" })).toHaveAttribute("href", "https://example.org/results/a.tif");
   await user.click(screen.getByRole("button", { name: "查看结构化结果" }));

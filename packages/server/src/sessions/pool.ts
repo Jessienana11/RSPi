@@ -1,12 +1,12 @@
 import { isAbsolute, relative, sep } from "node:path";
-import type { PermissionMode, WorkspaceChange } from "@rspi/protocol";
+import type { CollaborationMode, PermissionMode, WorkspaceChange } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { defaultGenerateSessionTitle, type SessionTitleGenerator } from "./auto-title.js";
 import { DIALOG_EXTENSION, LiveSession } from "./live-session.js";
 import { rpcError, SessionRpc } from "./rpc.js";
 
 export { LiveSession };
-export interface SessionTarget { id: string; projectId?: string; rootPath: string; sessionFile: string; name?: string; permissionMode?: PermissionMode; hasUserMessage?: boolean }
+export interface SessionTarget { id: string; projectId?: string; rootPath: string; sessionFile: string; name?: string; permissionMode?: PermissionMode; collaborationMode?: CollaborationMode; hasUserMessage?: boolean }
 export interface SessionPoolOptions { cliPath: string; agentDir: string; maxSessions?: number; idleTtlMs?: number; dataRoots?: readonly string[]; bufferSize?: number; generateTitle?: SessionTitleGenerator; standby?: boolean }
 interface Slot { target: SessionTarget; live: LiveSession; started: Promise<LiveSession>; trustedAtStart: boolean | undefined; lastUsedAt: number; closing?: Promise<void> }
 interface Standby { rootPath: string; trustedAtStart: boolean | undefined; rpc: SessionRpc; ready: Promise<boolean>; claimed: boolean; timer?: NodeJS.Timeout }

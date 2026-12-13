@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { CollaborationMode } from "@rspi/protocol";
 import type { RspiConfig } from "./config.js";
 import { canonicalTarget, childStepDir, containsPath } from "./paths.js";
 
@@ -59,16 +60,11 @@ export function permissionFor(cwd: string, tool: string, input: Record<string, u
 export const confirmPermission = async (ctx: { hasUI: boolean; ui: { confirm(t: string, m: string, o: { blockedKind: "permission" }): Promise<boolean> } }, msg: string) =>
   ctx.hasUI && process.env.RSPI_SUBAGENT !== "1" && (await ctx.ui.confirm("RSPi 权限审批", msg, { blockedKind: "permission" }));
 
-const flags = new WeakMap<object, { yolo?: boolean; plan?: boolean }>();
-const setF = (s: object, k: "yolo" | "plan", v: boolean): void => { flags.set(s, { ...flags.get(s), [k]: v }); };
-export const setSessionPlanningReadOnly = (s: object, on: boolean) => setF(s, "plan", on);
-export const sessionPlanningReadOnly = (s: object) => !!flags.get(s)?.plan;
+interface SessionFlags { yolo?: boolean; mode?: CollaborationMode; }
+const flags = new WeakMap<object, SessionFlags>();
+const setF = <K extends keyof SessionFlags>(s: object, k: K, v: SessionFlags[K]): void => { flags.set(s, { ...flags.get(s), [k]: v }); };
+export const setSessionCollaborationMode = (s: object, mode: CollaborationMode) => setF(s, "mode", mode);
+export const sessionCollaborationMode = (s: object): CollaborationMode =>
+  process.env.RSPI_SUBAGENT === "1" ? "default" : (flags.get(s)?.mode ?? "default");
 export const setSessionYolo = (s: object, on: boolean) => setF(s, "yolo", on);
 export const sessionYolo = (s: object) => process.env.RSPI_SUBAGENT !== "1" && !!flags.get(s)?.yolo;
-
-const planOk = new Set(["read", "grep", "find", "ls", "tool_search", "codemode", "asset_list", "asset_info", "geo_inspect", "geo_view", "geo_band_stats", "geo_coords", "geo_vector_measure", "geo_vector_relate", "memory_view", "memory_search", "plan_create", "plan_ready", "plan_update"]);
-const mcpRes = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
-export const planningAllowsTool = (cwd: string, tool: string, input: Record<string, unknown>, config: RspiConfig, hints?: ToolHints) =>
-  tool.startsWith("mcp__") || mcpRes.has(tool) ? hints?.readOnlyHint === true && hints.destructiveHint !== true
-  : tool === "bash" ? typeof input.command === "string" && bashAllowed(cwd, input.command, config.permissions.bashAllowlist)
-  : tool === "geo_vector_io" ? input.write !== true : planOk.has(tool);

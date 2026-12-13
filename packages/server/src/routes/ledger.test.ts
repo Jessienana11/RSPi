@@ -30,13 +30,13 @@ it("keeps fresh queries read-only, removes /assets, reads WAL tasks, and blocks 
 
   const db = openDatabase(getProjectPaths(root).dbPath);
   try {
-    db.exec(`INSERT INTO tasks VALUES ('t1','goal','done','{"taskId":"t1"}'),('t2','later','draft',NULL),('t','t','done',NULL);`);
+    db.exec(`INSERT INTO tasks VALUES ('t1','goal','done','{"taskId":"t1"}'),('t2','later','running',NULL),('t','t','done',NULL);`);
     await mkdir(join(root, "outputs/t1"), { recursive: true });
     await writeFile(join(root, "outputs/t1/manifest.json"), '{"name":"manifest"}');
-    expect(await (await req("tasks?status=done")).json()).toContainEqual({ taskId: "t1", goal: "goal", status: "done" });
-    expect(await (await req("tasks/t1")).json()).toMatchObject({ plan: { taskId: "t1" }, manifest: { name: "manifest" } });
     await writeFile(join(root, "outputs/t1/plan.json"), '{"taskId":"t1","goal":"on disk"}');
-    expect(await (await req("tasks/t1")).json()).toMatchObject({ plan: { goal: "on disk" } });
+    expect(await (await req("tasks?status=done")).json()).toContainEqual({ taskId: "t1", goal: "goal", status: "done" });
+    expect(await (await req("tasks/t1")).json()).toEqual({ taskId: "t1", goal: "goal", status: "done", manifest: { name: "manifest" } });
+    expect(await (await req("tasks/t2")).json()).toEqual({ taskId: "t2", goal: "later", status: "running", manifest: null });
     await symlink(tmpdir(), join(root, "outputs/t"));
     expect((await req("tasks/t")).status).toBe(403);
   } finally { db.close(); }

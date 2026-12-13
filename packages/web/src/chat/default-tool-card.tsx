@@ -10,7 +10,7 @@ const TOOL_NAMES: Record<string, string> = {
   geo_inspect: "勘查影像元数据", geo_view: "生成影像视图", geo_band_stats: "波段统计", geo_index: "计算遥感指数",
   geo_coords: "坐标转换", geo_vector_measure: "矢量几何量算", geo_vector_relate: "空间关系分析", geo_vector_io: "矢量读写",
   asset_list: "查询项目资产", asset_info: "查看资产详情", asset_annotate: "标注资产属性",
-  plan_create: "制定分析计划", plan_update: "更新计划进度", plan_ready: "检查就绪步骤",
+  update_plan: "更新执行清单", request_user_input: "向用户澄清需求",
   dispatch: "并行执行子任务", report_write: "生成分析报告",
   memory_view: "查看项目记忆", memory_write: "保存项目记忆", memory_search: "检索历史记录",
   bash: "执行本地命令", powershell: "执行 PowerShell", read: "读取文件", write: "写入文件", edit: "编辑文件",

@@ -3,14 +3,14 @@ import type { SlashCommandItem } from "@rspi/protocol";
 export interface ResolvedSlashCommand {
   name: string; title: string; description: string;
   source: "builtin" | "extension" | "prompt" | "skill";
-  mode: "execute" | "prefill"; argHint?: string;
+  mode: "prefill"; argHint?: string;
 }
 
 const CURATED: readonly ResolvedSlashCommand[] = [
   { name: "compact", title: "压缩上下文", description: "提炼历史对话并释放窗口空间，可附带保留重点", source: "builtin", mode: "prefill", argHint: "[保留重点]" },
-  { name: "plan", title: "规划模式", description: "切换只读分析与方案规划模式", source: "extension", mode: "execute" },
+  { name: "plan", title: "规划模式", description: "切换规划模式，先勘查并制定分析方案", source: "extension", mode: "prefill", argHint: "[on|off|任务描述]" },
   { name: "memory", title: "项目记忆", description: "查看或编辑项目背景与经验笔记", source: "extension", mode: "prefill", argHint: "[project.md|datasets.md|lessons.md]" },
-  { name: "yolo", title: "免审批模式", description: "切换自动放行工具操作", source: "extension", mode: "execute" },
+  { name: "yolo", title: "免审批模式", description: "切换自动放行工具操作", source: "extension", mode: "prefill", argHint: "[on|off|default]" },
 ];
 
 export function mergeSlashCommands(dynamic: readonly SlashCommandItem[]): ResolvedSlashCommand[] {

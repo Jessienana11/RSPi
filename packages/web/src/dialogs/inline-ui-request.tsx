@@ -1,17 +1,15 @@
 import type { InteractiveUiRequest, RpcExtensionUIResponse } from "@rspi/protocol";
-import { ClipboardCheck, HelpCircle, Maximize2, ShieldAlert } from "@/components/icons";
+import { HelpCircle, Maximize2, ShieldAlert } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { usePlanStore } from "@/stores/plan-store";
-import { isPlanConfirmation, useUiRequestStore } from "@/stores/ui-request-store";
-import { PlanConfirmBody } from "./plan-confirm-card";
+import { useUiRequestStore } from "@/stores/ui-request-store";
+import { parseUserInputRequest, UserInputCard } from "./user-input-card";
 
 export interface UiRequestFormProps { request: InteractiveUiRequest; submitting: boolean; onRespond: (response: RpcExtensionUIResponse) => boolean; onFill?: boolean }
 
 export function UiRequestFormBody({ request, submitting, onRespond, onFill = false }: UiRequestFormProps) {
-  const plansByTaskId = usePlanStore((s) => s.plansByTaskId);
   const storedDraft = useUiRequestStore((s) => s.draftValues[request.id]);
   const setDraftValue = useUiRequestStore((s) => s.setDraftValue);
   const value = storedDraft ?? (request.method === "editor" ? (request.prefill ?? "") : "");
@@ -29,7 +27,6 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
     );
   }
   if (request.method === "select") {
-    if (isPlanConfirmation(request, Object.keys(plansByTaskId))) return <PlanConfirmBody request={request} submitting={submitting} onRespond={onRespond} />;
     return (
       <div className="flex flex-col gap-6">
         <div className="flex flex-col gap-1">
@@ -42,6 +39,10 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
         <div className="flex justify-end"><Button variant="secondary" disabled={submitting} onClick={cancel}>取消</Button></div>
       </div>
     );
+  }
+  if (request.method === "editor") {
+    const userInput = parseUserInputRequest(request);
+    if (userInput) return <UserInputCard request={request} payload={userInput} submitting={submitting} onRespond={onRespond} onFill={onFill} />;
   }
   return (
     <form className="flex flex-col gap-6" onSubmit={(e) => { e.preventDefault(); if (!submitting) onRespond({ type: "extension_ui_response", id: request.id, value }); }}>
@@ -58,14 +59,14 @@ export function UiRequestFormBody({ request, submitting, onRespond, onFill = fal
   );
 }
 
-export function requestKindMeta(request: InteractiveUiRequest, knownTaskIds: Iterable<string>) {
-  if (request.method === "confirm") return { label: "操作确认", isPlan: false };
-  if (isPlanConfirmation(request, knownTaskIds)) return { label: "方案确认", isPlan: true };
-  return { label: request.method === "select" ? "请选择" : "需要输入", isPlan: false };
+export function requestKindMeta(request: InteractiveUiRequest) {
+  if (request.method === "confirm") return { label: "操作确认", isUserInput: false };
+  if (parseUserInputRequest(request)) return { label: "需要澄清", isUserInput: true };
+  return { label: request.method === "select" ? "请选择" : "需要输入", isUserInput: false };
 }
 
-export const RequestKindIcon = ({ request, isPlan }: { request: InteractiveUiRequest; isPlan: boolean }) =>
-  request.method === "confirm" ? <ShieldAlert className="text-primary" /> : isPlan ? <ClipboardCheck className="text-primary" /> : <HelpCircle className="text-primary" />;
+export const RequestKindIcon = ({ request }: { request: InteractiveUiRequest }) =>
+  request.method === "confirm" ? <ShieldAlert className="text-primary" /> : <HelpCircle className="text-primary" />;
 
 export interface InlineUiRequestListProps { onRespond: (response: RpcExtensionUIResponse) => boolean }
 
@@ -73,17 +74,15 @@ export function InlineUiRequestList({ onRespond }: InlineUiRequestListProps) {
   const pendingDialogs = useUiRequestStore((s) => s.pendingDialogs);
   const submittingIds = useUiRequestStore((s) => s.submittingIds);
   const openModal = useUiRequestStore((s) => s.openModal);
-  const plansByTaskId = usePlanStore((s) => s.plansByTaskId);
   if (!pendingDialogs.length) return null;
-  const known = Object.keys(plansByTaskId);
   return (
     <div className="flex flex-col gap-4" data-testid="inline-ui-requests">
       {pendingDialogs.map((req) => {
-        const meta = requestKindMeta(req, known);
+        const meta = requestKindMeta(req);
         return (
           <section key={req.id} aria-label={meta.label} className="group flex animate-popover-in flex-col gap-6 rounded-3xl bg-fill p-6">
             <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-3"><RequestKindIcon request={req} isPlan={meta.isPlan} /><h3 className="truncate text-lg font-semibold text-foreground">{req.title}</h3></div>
+              <div className="flex min-w-0 items-center gap-3"><RequestKindIcon request={req} /><h3 className="truncate text-lg font-semibold text-foreground">{req.title}</h3></div>
               <Button variant="ghost" size="icon-sm" className="reveal shrink-0" aria-label="放大查看" title="放大查看" onClick={() => openModal(req.id)}><Maximize2 /></Button>
             </div>
             <UiRequestFormBody request={req} submitting={Boolean(submittingIds[req.id])} onRespond={onRespond} onFill />

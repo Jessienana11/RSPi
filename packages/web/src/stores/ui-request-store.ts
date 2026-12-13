@@ -32,16 +32,6 @@ export interface UiRequestStoreState {
 export const isInteractiveUiRequest = (r: WireUiRequest): r is InteractiveUiRequest =>
   r.method === "confirm" || r.method === "select" || r.method === "input" || r.method === "editor";
 
-const PLAN_EXEC = /^(?:执行|approve|execute|proceed|run|confirm)/i;
-const PLAN_ALT = /^(?:修改|调整|取消|revise|modify|edit|cancel|reject)/i;
-
-export function isPlanConfirmation(r: InteractiveUiRequest, knownTaskIds?: Iterable<string>): boolean {
-  if (r.method !== "select") return false;
-  if (knownTaskIds) for (const id of knownTaskIds) if (id && r.title.includes(id)) return true;
-  const hasExec = r.options.some((o) => PLAN_EXEC.test(o.trim()));
-  return (hasExec && r.options.some((o) => PLAN_ALT.test(o.trim()))) || (/(?:计划|方案|plan)/i.test(r.title) && hasExec);
-}
-
 const omitKey = <T,>(obj: Record<string, T>, key: string) => { const next = { ...obj }; delete next[key]; return next; };
 const pickKeys = <T,>(obj: Record<string, T>, keep: ReadonlySet<string>) =>
   Object.fromEntries(Object.entries(obj).filter(([k]) => keep.has(k)));

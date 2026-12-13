@@ -1,8 +1,8 @@
 import type {
-  PermissionMode, Plan, Project, SessionEntry, SessionListItem, SlashCommandItem, ThinkingLevel,
+  CollaborationMode, PermissionMode, Project, SessionEntry, SessionListItem, SlashCommandItem, ThinkingLevel,
 } from "@rspi/protocol";
 
-export type { PermissionMode, ThinkingLevel };
+export type { CollaborationMode, PermissionMode, ThinkingLevel };
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -13,7 +13,7 @@ export class ApiError extends Error {
 
 export interface SessionEntriesResponse { entries: SessionEntry[]; leafId: string | null; }
 export interface TaskSummary { taskId: string; goal: string; status: string; }
-export interface TaskDetail extends TaskSummary { plan: Plan | null; manifest: unknown | null; }
+export interface TaskDetail extends TaskSummary { manifest: unknown | null; }
 export interface McpStatusResponse {
   servers: Array<{ name: string; enabled: boolean; state: string; tools: string[] }>;
   errorCount: number;

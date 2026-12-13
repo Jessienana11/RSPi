@@ -1,4 +1,4 @@
-import type { Plan, SessionEntry } from "@rspi/protocol";
+import type { SessionEntry } from "@rspi/protocol";
 import { beforeEach, describe, expect, test } from "vitest";
 import { openMapFile, useMapStore } from "./map-store.js";
 import { usePlanStore } from "./plan-store.js";
@@ -9,18 +9,40 @@ const entry = (id: string, customType: string, data: unknown) =>
 describe("domain stores (plan, map)", () => {
   beforeEach(() => { usePlanStore.getState().reset(); useMapStore.getState().reset(); });
 
-  test("planStore 从 REST 初始化并响应 rspi-plan / rspi-task / rspi-report 条目", () => {
+  test("planStore 从 REST 初始化并响应 rspi-task / rspi-report / rspi-checklist，且会话规划态独立重置", () => {
     const store = usePlanStore.getState();
-    store.hydrateTasks([{ taskId: "t1", goal: "洪水评估", status: "draft" }]);
+    store.hydrateTasks([{ taskId: "t1", goal: "洪水评估", status: "running" }]);
     expect(usePlanStore.getState()).toMatchObject({ activeTaskId: "t1" });
-    const plan: Plan = { taskId: "t1", goal: "洪水评估", status: "approved", inputs: ["a1"], steps: [{ id: "s1", title: "遥感分割", executor: "rs-analyst", dependsOn: [], status: "running" }], revisions: [] };
-    store.applyEntry(entry("e1", "rspi-plan", plan));
-    store.applyEntry(entry("e2", "rspi-task", { taskId: "t1", status: "done" }));
-    store.applyEntry(entry("e3", "rspi-report", { taskId: "t1", path: "outputs/t1/report.md", summary: "淹没面积 12.4 km²" }));
+    store.applyEntry(entry("e1", "rspi-task", { taskId: "t1", status: "done" }));
+    store.applyEntry(entry("e2", "rspi-report", { taskId: "t1", path: "outputs/t1/report.md", summary: "淹没面积 12.4 km²" }));
+    store.applyChecklist({
+      explanation: "开始计算指数",
+      plan: [
+        { step: "勘查影像", status: "completed" },
+        { step: "计算 MNDWI", status: "in_progress" },
+      ],
+    });
+    store.dismissProposedPlan("msg-1");
+
     const s = usePlanStore.getState();
-    expect(s.plansByTaskId.t1.steps).toHaveLength(1);
     expect(s.tasks.find((t) => t.taskId === "t1")?.status).toBe("done");
     expect(s.reportsByTaskId.t1).toEqual({ path: "outputs/t1/report.md", summary: "淹没面积 12.4 km²" });
+    expect(s.checklist).toEqual({
+      explanation: "开始计算指数",
+      plan: [
+        { step: "勘查影像", status: "completed" },
+        { step: "计算 MNDWI", status: "in_progress" },
+      ],
+    });
+    expect(s.dismissedPlanIds).toEqual({ "msg-1": true });
+
+    // resetSessionPlan 只重置会话级 checklist 与 dismissedPlanIds，保留项目级 tasks 与报告
+    store.resetSessionPlan();
+    const afterReset = usePlanStore.getState();
+    expect(afterReset.checklist).toBeNull();
+    expect(afterReset.dismissedPlanIds).toEqual({});
+    expect(afterReset.tasks).toHaveLength(1);
+    expect(afterReset.reportsByTaskId.t1?.path).toBe("outputs/t1/report.md");
   });
 
   test("openMapFile 按扩展名直开 GeoTIFF/矢量/静态图，其余返回 unsupported", () => {

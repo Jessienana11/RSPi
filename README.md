@@ -6,8 +6,8 @@
 
 - **内部地理资产账本**：使用本地 SQLite（WAL）维护内部 `GeoAsset` 账本与复合哈希缓存，支持伴随文件自动发现（含 World File、RPC、Shapefile、ENVI `.hdr` 及其无扩展名主文件）与 `display_only` 视图资产定量拦截；账本由 Agent 与扩展内部治理，前端不暴露资产面板。
 - **纯 TS 本地遥感工具与视觉核验**：基于 `geotiff`、`proj4`、`@turf/turf`、`pngjs` 提供零原生依赖的栅格勘查、波段统计、窗口级遥感指数（NDVI/NDWI/MNDWI/NDBI/EVI/SAVI）、CRS 守卫矢量分析，以及支持拉伸、矢量/掩膜叠加与可逆坐标映射的 `geo_view` 视图渲染。
-- **先勘查、后规划与并行子智能体**：遵循「数据体检 → 方案规划与确认 → 执行与核验 → 报告交付」闭环；支持按角色（`data-inspector`、`rs-analyst`、`reporter`）并行派遣独立子进程（`rspi --mode json -p`）；内置 `SYSTEM.md` 直接替换 Pi 默认系统提示词（支持在设置页自定义覆盖）。
-- **Web 遥感工作台**：遵循 [DESIGN.md](./DESIGN.md) 极简设计规范的 React + OpenLayers 可拖拽/折叠三栏界面；内置流式 Markdown 对话、工具卡片、统一 `+` 菜单与 `/` 斜杠命令面板、模型/思考强度与会话级权限切换器、非阻塞内联审批；全画幅地图工作区（按文件路径经后端渲染概览与窗口 PNG + GeoJSON 矢量图层 + 离线 EPSG 投影 + 在线影像/OSM 与天地图底图切换 + 浮层图层抽屉 + 一键上传打开影像）、计划 DAG、文件树（拖拽上传、直接打开影像到地图与 `inputs/` 删除）、报告预览，以及独立偏好设置弹窗（「模型&智能体」预设厂商自动读取目录模型能力与附加模型/自定义服务配置、系统提示词编辑与恢复默认、视觉核验模型与子智能体角色管理、「连接器&技能」可选外部 MCP 连接器与项目/全局技能管理及导入、「地图」天地图底图配置、「安全与审批」带分组工具选择器的可视化审批规则与命令白名单编辑器、「项目记忆」）。
+- **双轨任务规划与并行子智能体**：采用「Plan Mode（只读勘查 + 结构化澄清 + 非阻塞方案卡片）+ Default 执行期轻量进度清单」双轨解耦模式；支持按角色（`data-inspector`、`rs-analyst`、`reporter`）自由并行派遣独立子进程（`rspi --mode json -p`）；内置 `SYSTEM.md` 直接替换 Pi 默认系统提示词（支持在设置页自定义覆盖）。
+- **Web 遥感工作台**：遵循 [DESIGN.md](./DESIGN.md) 极简设计规范的 React + OpenLayers 可拖拽/折叠三栏界面；对话区内置流式 Markdown、工具卡片、内联非阻塞分析方案卡片与多题澄清卡片、输入区上方可折叠进度清单条、统一 `+` 菜单与 `/` 斜杠命令面板、模型/思考强度、规划模式（支持 `Shift+Tab`）与会话级权限切换器、非阻塞内联审批；右侧精简为 3 页签工作区（全画幅地图：按文件路径经后端渲染概览与窗口 PNG + GeoJSON 矢量图层 + 离线 EPSG 投影 + 在线影像/OSM 与天地图底图切换 + 浮层图层抽屉 + 一键上传打开影像；文件树：拖拽上传、直接打开影像到地图与 `inputs/` 删除；报告预览），以及独立偏好设置弹窗（「模型&智能体」预设厂商自动读取目录模型能力与附加模型/自定义服务配置、系统提示词编辑与恢复默认、视觉核验模型与子智能体角色管理、「连接器&技能」可选外部 MCP 连接器与项目/全局技能管理及导入、「地图」天地图底图配置、「安全与审批」带分组工具选择器的可视化审批规则与命令白名单编辑器、「项目记忆」）。
 - **完整会话生命周期**：新建对话默认进入本地草稿态（首条消息发送时落盘），支持首句异步自动命名、手动重命名、非侵入式归档（归档后严格只读）与取消归档、永久删除，以及断线重连游标恢复与审批无限期挂起。
 - **安全与项目信任机制**：默认仅监听 `127.0.0.1`（监听非 `127.0.0.1` 地址——含 `localhost` 与 `::1`——强制要求 `--token` / `RSPI_WEB_TOKEN`）；文件读写与 `inputs/` 删除接口强制 `realpath` 边界校验；`bashAllowlist` 拦截 Shell 元字符；项目级 `.pi/` 配置、连接器、子智能体与技能均受显式项目信任控制。
 
@@ -111,7 +111,7 @@ pnpm dev:web
 | `assets`      | `asset_list`、`asset_info`、`asset_annotate`                             | 内部资产账本查询与语义标注                |
 | `geo`         | `geo_inspect`、`geo_view`、`geo_band_stats`、`geo_index`                 | 栅格勘查、视觉渲染、波段统计与窗口级指数  |
 | `geo`（矢量） | `geo_coords`、`geo_vector_measure`、`geo_vector_relate`、`geo_vector_io` | 坐标换算与带 CRS 守卫的矢量量算/关系/读写 |
-| `plan`        | `plan_create`、`plan_ready`、`plan_update`                                 | 先勘查后规划、就绪步骤查询与计划修订      |
+| `plan`        | `update_plan`、`request_user_input`                                            | 执行期轻量进度清单与规划模式结构化澄清    |
 | `subagent`    | `dispatch`                                                                     | 按角色并行派遣子智能体任务（最多 4 并发） |
 | `memory`      | `memory_view`、`memory_search`、`memory_write`                             | 长期记忆查看、FTS5 历史检索与经验写入     |
 | `report`      | `report_write`                                                                 | 生成结构化分析报告 `report.md`          |
@@ -121,7 +121,7 @@ pnpm dev:web
 在 Web 输入框输入 `/` 可打开向上展开的斜杠命令面板，自动合并前端预置的内置命令 `/compact`、RSPi 扩展命令与当前会话动态发现的其他扩展命令、提示词模板及 Skills（注：Pi 的 `get_commands` RPC 不返回 Pi 原生内置命令）。面板高亮选中项后，点击或按 `Enter` 会直接触发无参执行类命令（如 `/plan`、`/yolo`）；按 **`Tab`** 可将命令预填至输入框以继续补充参数：
 
 - `/compact [保留重点]`：提炼历史对话并释放上下文空间
-- `/plan [on|off|<任务描述>]`：切换只读规划模式；附带任务描述时自动进入只读规划并直接发起规划
+- `/plan [on|plan|off|default|<任务描述>]`：切换规划模式（`plan` / `default`，按会话持久化）；附带任务描述时自动进入规划模式并直接发起勘查规划
 - `/yolo [on|off|default|yolo|true|false|1|0]`：切换当前会话的免审批模式（按会话持久化）
 - `/memory [project.md|datasets.md|lessons.md]`：查看或编辑项目记忆文件（省略文件名时默认打开 `project.md`）
 
@@ -178,7 +178,7 @@ pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先
 - `<workspace>/.pi/`：
   - 项目级覆盖与资源（受显式项目信任控制）：`rspi.json`、`settings.json`、`mcp.json`、`agents/`、`skills/`（以及项目根目录或祖先目录中的 `.agents/skills/`）；**不存在项目级 `.pi/models.json`**
   - 会话与项目状态：`sessions/`（会话 JSONL）、`rspi/index.db`（SQLite WAL 内部资产账本、任务与 FTS5 索引）、`rspi/memory/{project,datasets,lessons}.md`（项目记忆）、`rspi/views-cache/`（按路径缓存的栅格视图）
-- `<workspace>/outputs/<task-id>/`：任务级产物目录（`plan.json`、`manifest.json`、`report.md`、`artifacts/`、`views/`、`steps/`）
+- `<workspace>/outputs/<task-id>/`：任务级产物目录（`manifest.json`、`report.md`、`artifacts/`、`views/`、`steps/`）
 
 ## 相关文档
 

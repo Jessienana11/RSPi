@@ -16,7 +16,11 @@ export function projectRoutes(catalog: Catalog, pool: SessionPool) {
   const summary = (s: StoredSession) => ({
     id: s.id, projectId: s.projectId, name: s.name, updatedAt: s.updatedAt,
     ...(s.archived ? { archived: true } : {}),
-    state: pool.peek(s.id, s)?.state ?? { status: "reclaimed" as const },
+    state: pool.peek(s.id, s)?.state ?? {
+      status: "reclaimed" as const,
+      ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
+      ...(s.collaborationMode ? { collaborationMode: s.collaborationMode } : {}),
+    },
   });
   const unregister = async (c: Context, id: unknown) => {
     if (typeof id !== "string" || !id) throw new HTTPException(400, { message: "缺少项目 ID" });

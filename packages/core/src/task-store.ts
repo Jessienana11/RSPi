@@ -1,64 +1,71 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { join, relative } from "node:path";
-import type { Plan, SessionEntry } from "@rspi/protocol";
+import { relative } from "node:path";
+import type { SessionEntry, TaskRecord, TaskStatus } from "@rspi/protocol";
 import { withLedger, withTx } from "./db/index.js";
-import { getTaskDir, projectDirectory, writeProjectFile } from "./paths.js";
+import { getTaskDir, projectDirectory } from "./paths.js";
 import { ledgerPath } from "./registry/index.js";
 
 interface TaskContext { cwd: string; sessionManager: { getBranch(): SessionEntry[] }; }
 interface EntryWriter { appendEntry(type: string, data: unknown): void; }
-const snapshots = new WeakMap<Plan, string>();
 
-export function activeTaskId(ctx: TaskContext): string | undefined {
+export type StoredTask = (TaskRecord & { legacy?: false }) | {
+  taskId: string; goal: string; status: TaskStatus | "draft" | "approved" | "cancelled"; legacy: true;
+};
+
+function lastTaskId(ctx: TaskContext): string | undefined {
   if (process.env.RSPI_SUBAGENT === "1") return process.env.RSPI_TASK_ID;
   const branch = ctx.sessionManager.getBranch();
   for (let i = branch.length - 1; i >= 0; i--) {
     const e = branch[i];
-    if (e.type === "custom" && (e.customType === "rspi-task" || e.customType === "rspi-plan") && typeof (e.data as Partial<Plan> | undefined)?.taskId === "string")
-      return (e.data as Plan).taskId;
+    if (e.type === "custom" && e.customType === "rspi-task" && typeof (e.data as Partial<TaskRecord> | undefined)?.taskId === "string")
+      return (e.data as TaskRecord).taskId;
   }
 }
 
-export function readPlan(cwd: string, id: string): Plan | undefined {
+export function readTask(cwd: string, id: string): StoredTask | undefined {
   const dbPath = ledgerPath(cwd);
   return existsSync(dbPath) ? withLedger(dbPath, true, (_, s) => {
-    const row = s("SELECT plan_json FROM tasks WHERE task_id=?").get(id);
-    if (!row?.plan_json) return;
-    const json = String(row.plan_json), plan: Plan = JSON.parse(json);
-    snapshots.set(plan, json);
-    return plan;
+    const row = s("SELECT goal,status,plan_json IS NOT NULL AS legacy FROM tasks WHERE task_id=?").get(id);
+    if (!row) return;
+    const goal = String(row.goal), status = row.status as StoredTask["status"];
+    if (row.legacy || status === "draft" || status === "approved" || status === "cancelled") {
+      return { taskId: id, goal, status, legacy: true };
+    }
+    return { taskId: id, goal, status };
   }) : undefined;
 }
 
-export const currentPlan = (ctx: TaskContext): Plan | undefined => { const id = activeTaskId(ctx); return id ? readPlan(ctx.cwd, id) : undefined; };
-export const taskId = () => "t-" + randomUUID().slice(0, 12);
-
-export function savePlan(pi: EntryWriter, ctx: TaskContext, plan: Plan): Plan {
-  if (process.env.RSPI_SUBAGENT === "1") throw new Error("计划只能由父会话写入");
-  const dir = getTaskDir(ctx.cwd, plan.taskId);
-  projectDirectory(ctx.cwd, relative(ctx.cwd, dir));
-  projectDirectory(ctx.cwd, ".pi/rspi");
-  const { json, statusChanged } = withTx(ledgerPath(ctx.cwd), (_, s) => {
-    const prev = s("SELECT status,plan_json FROM tasks WHERE task_id=?").get(plan.taskId), expected = snapshots.get(plan);
-    if (expected !== undefined && expected !== prev?.plan_json) throw new Error("计划已更新，请读取最新步骤后重试");
-    const json = JSON.stringify(plan, null, 2);
-    s("INSERT INTO tasks(task_id,goal,status,plan_json) VALUES(?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET goal=excluded.goal,status=excluded.status,plan_json=excluded.plan_json").run(plan.taskId, plan.goal, plan.status, json);
-    writeProjectFile(ctx.cwd, relative(ctx.cwd, join(dir, "plan.json")), json);
-    return { json, statusChanged: prev?.status !== plan.status };
-  });
-  snapshots.set(plan, json);
-  if (statusChanged) pi.appendEntry("rspi-task", { taskId: plan.taskId, goal: plan.goal, status: plan.status });
-  pi.appendEntry("rspi-plan", plan);
-  return plan;
+export function currentTask(ctx: TaskContext): TaskRecord | undefined {
+  const id = lastTaskId(ctx), task = id ? readTask(ctx.cwd, id) : undefined;
+  return task?.legacy ? undefined : task;
 }
 
-export function ensureTask(pi: EntryWriter, ctx: TaskContext, goal: string): Plan {
-  const plan = currentPlan(ctx);
-  if (plan && !["done", "failed", "cancelled"].includes(plan.status)) return plan;
-  if (process.env.RSPI_SUBAGENT === "1") throw new Error("子会话需要已存在的活动任务");
-  return savePlan(pi, ctx, {
-    taskId: taskId(), goal, implicit: true, status: "running", inputs: [], revisions: [],
-    steps: [{ id: "s1", title: goal, executor: "main", dependsOn: [], status: "running", metrics: { startedAt: new Date().toISOString() } }],
+export function activeTaskId(ctx: TaskContext): string | undefined {
+  const task = currentTask(ctx);
+  return task?.status === "running" ? task.taskId : undefined;
+}
+export const taskId = () => "t-" + randomUUID().slice(0, 12);
+
+export function saveTask(pi: EntryWriter, ctx: TaskContext, task: TaskRecord): TaskRecord {
+  if (process.env.RSPI_SUBAGENT === "1") throw new Error("任务只能由父会话写入");
+  const dir = getTaskDir(ctx.cwd, task.taskId);
+  projectDirectory(ctx.cwd, relative(ctx.cwd, dir));
+  projectDirectory(ctx.cwd, ".pi/rspi");
+  const saved: TaskRecord = { taskId: task.taskId, goal: task.goal, status: task.status };
+  withTx(ledgerPath(ctx.cwd), (_, s) => {
+    const result = s(`INSERT INTO tasks(task_id,goal,status) VALUES(?,?,?)
+      ON CONFLICT(task_id) DO UPDATE SET goal=excluded.goal,status=excluded.status
+      WHERE tasks.plan_json IS NULL AND tasks.status IN ('running','done','failed')`).run(saved.taskId, saved.goal, saved.status);
+    if (!result.changes) throw new Error("不能覆盖历史计划");
   });
+  pi.appendEntry("rspi-task", saved);
+  return saved;
+}
+
+export function ensureTask(pi: EntryWriter, ctx: TaskContext, goal: string): TaskRecord {
+  const task = currentTask(ctx);
+  if (task?.status === "running") return task;
+  if (process.env.RSPI_SUBAGENT === "1") throw new Error("子会话需要已存在的活动任务");
+  return saveTask(pi, ctx, { taskId: taskId(), goal, status: "running" });
 }

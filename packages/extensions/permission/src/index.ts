@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { configFor, confirmPermission, findLastCustomEntry, permissionFor, planningAllowsTool, sessionPlanningReadOnly, sessionYolo, setSessionYolo } from "@rspi/core";
+import { configFor, confirmPermission, findLastCustomEntry, permissionFor, sessionYolo, setSessionYolo } from "@rspi/core";
 
 const YOLO_MODES = new Map<string, boolean>([
   ["on", true], ["yolo", true], ["true", true], ["1", true],
@@ -24,8 +24,6 @@ export default function permission(pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     const config = configFor(ctx), hint = pi.getAllTools().find((t) => t.name === event.toolName)?.annotations;
-    if (sessionPlanningReadOnly(ctx.sessionManager) && !planningAllowsTool(ctx.cwd, event.toolName, event.input, config, hint))
-      return { block: true, reason: "只读规划模式禁止此操作 " + event.toolName };
     const action = permissionFor(ctx.cwd, event.toolName, event.input, config, hint, sessionYolo(ctx.sessionManager));
     if (action === "allow") return;
     if (action === "ask" && (await confirmPermission(ctx, event.toolName + "\n" + JSON.stringify(event.input).slice(0, 1200)))) return;

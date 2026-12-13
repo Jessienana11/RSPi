@@ -1,4 +1,4 @@
-import type { PermissionMode, SessionEntry, SessionState, WsServerMessage } from "@rspi/protocol";
+import type { ChecklistState, CollaborationMode, PermissionMode, SessionEntry, SessionState, WsServerMessage } from "@rspi/protocol";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { currentRevision, historyRevision } from "@/stores/project-revision";
@@ -11,6 +11,7 @@ export interface SessionRouterCallbacks {
   onSessionState?: (sessionId: string, state: SessionState) => void;
   onSessionRenamed?: (sessionId: string, name: string | undefined) => void;
   onPermissionMode?: (sessionId: string, mode: PermissionMode) => void;
+  onCollaborationMode?: (sessionId: string, mode: CollaborationMode) => void;
   onCommandError?: (message: string) => void;
   onRefreshSessions?: () => void;
   onProjectTrustChange?: () => void;
@@ -25,6 +26,17 @@ export function extractPermissionMode(entries: readonly SessionEntry[]): Permiss
     if (entry.type === "custom" && entry.customType === "rspi-permission") {
       const mode = (entry.data as { mode?: unknown } | undefined)?.mode;
       if (mode === "yolo" || mode === "default") return mode;
+    }
+  }
+  return undefined;
+}
+
+export function extractCollaborationMode(entries: readonly SessionEntry[]): CollaborationMode | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type === "custom" && entry.customType === "rspi-mode") {
+      const mode = (entry.data as { mode?: unknown } | undefined)?.mode;
+      if (mode === "plan" || mode === "default") return mode;
     }
   }
   return undefined;
@@ -53,14 +65,17 @@ export function replayCustomEntries(
   for (const entry of entries) {
     if (entry.type !== "custom") continue;
     const data = entry.data && typeof entry.data === "object" ? (entry.data as Record<string, unknown>) : null;
-    if (entry.customType === "rspi-plan" || entry.customType === "rspi-task" || entry.customType === "rspi-report") {
+    if (entry.customType === "rspi-checklist") {
+      if (data && Array.isArray(data.plan)) planStore.applyChecklist(data as unknown as ChecklistState);
+      continue;
+    }
+    if (entry.customType === "rspi-task" || entry.customType === "rspi-report") {
       planStore.applyEntry(entry, source === "live" ? currentRevision() : historyRevision(entry.timestamp));
       if (source === "history" && typeof data?.taskId === "string") onLedgerReplay?.(data.taskId);
     }
     if (!data) continue;
     if (entry.customType === "rspi-asset" && typeof data.localPath === "string") changedFiles.add(data.localPath);
     else if (entry.customType === "rspi-report" && typeof data.path === "string") changedFiles.add(data.path);
-    else if (entry.customType === "rspi-plan" && typeof data.taskId === "string") changedFiles.add(`outputs/${data.taskId}/plan.json`);
     else invalidateWorkspace(entry.customType, data);
   }
   if (changedFiles.size) useWorkspaceStore.getState().invalidate([...changedFiles]);
@@ -86,6 +101,8 @@ export function dispatchServerMessage(
         replayCustomEntries(frame.entries, "history", cb.onLedgerReplay);
         const mode = extractPermissionMode(frame.entries);
         if (mode) cb.onPermissionMode?.(sessionId, mode);
+        const collabMode = extractCollaborationMode(frame.entries);
+        if (collabMode) cb.onCollaborationMode?.(sessionId, collabMode);
       }
       return;
     }
@@ -100,6 +117,8 @@ export function dispatchServerMessage(
         replayCustomEntries([payload.entry], frame.replayed ? "history" : "live", cb.onLedgerReplay);
         const mode = extractPermissionMode([payload.entry]);
         if (mode) cb.onPermissionMode?.(sessionId, mode);
+        const collabMode = extractCollaborationMode([payload.entry]);
+        if (collabMode) cb.onCollaborationMode?.(sessionId, collabMode);
       } else if (payload.type === "tool_execution_end" && !payload.isError && (payload.toolName === "write" || payload.toolName === "edit")) {
         const path = useChatStore.getState().toolCalls[payload.toolCallId]?.args.path;
         if (typeof path === "string") useWorkspaceStore.getState().invalidate([path]);

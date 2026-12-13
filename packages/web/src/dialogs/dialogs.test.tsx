@@ -1,8 +1,7 @@
-import type { InteractiveUiRequest, Plan, RpcExtensionUIResponse } from "@rspi/protocol";
+import type { InteractiveUiRequest, RpcExtensionUIResponse, UserInputRequestPayload } from "@rspi/protocol";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { usePlanStore } from "@/stores/plan-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { InlineUiRequestList } from "./inline-ui-request.js";
 import { UiRequestModal } from "./ui-request-modal.js";
@@ -11,25 +10,9 @@ const receive = (req: InteractiveUiRequest) => useUiRequestStore.getState().rece
 const renderBoth = (onRespond: (r: RpcExtensionUIResponse) => boolean) =>
   render(<><InlineUiRequestList onRespond={onRespond} /><UiRequestModal onRespond={onRespond} /></>);
 
-describe("non-blocking approval & plan confirmation cards", () => {
+describe("non-blocking approval & user input clarification cards", () => {
   beforeEach(() => {
     useUiRequestStore.getState().resetSessionState();
-    usePlanStore.getState().reset();
-  });
-
-  test.each(["task-a-long", "task-a、task-b", ""])("计划标题没有唯一关联时仅展示选项 %s", async (ref) => {
-    const user = userEvent.setup();
-    const onRespond = vi.fn(() => true);
-    for (const id of ["task-a", "task-b"]) {
-      usePlanStore.getState().setTaskDetail({ taskId: id, goal: `计划摘要 ${id}`, status: "draft", manifest: null, plan: { taskId: id, goal: `计划摘要 ${id}`, status: "draft", inputs: [], steps: [], revisions: [] } });
-    }
-    usePlanStore.getState().setActiveTask("task-a");
-    receive({ type: "extension_ui_request", id: "cp", method: "select", title: `确认执行计划 ${ref}`.trim(), options: ["执行", "取消"] });
-    renderBoth(onRespond);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryAllByText(/计划摘要/)).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "执行" }));
-    expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "cp", value: "执行" });
   });
 
   test("内联审批支持允许/拒绝/防重复提交、放大弹窗无后端文案且 ui_resolved 同步清除", async () => {
@@ -60,30 +43,94 @@ describe("non-blocking approval & plan confirmation cards", () => {
     expect(screen.queryByText("允许写入？")).toBeNull();
   });
 
-  test("计划确认关联 planStore 展示步骤，普通 select 支持取消", async () => {
+  test("普通 select 支持选项提交与取消", async () => {
     const user = userEvent.setup();
     const onRespond = vi.fn(() => true);
-    const draftPlan: Plan = {
-      taskId: "20261126-flood", goal: "提取洪水淹没范围", status: "draft", inputs: ["a1"], revisions: [],
-      steps: [
-        { id: "s1", title: "调用洪水分割", executor: "rs-analyst", dependsOn: [], status: "pending" },
-        { id: "s2", title: "叠加矢量核验", executor: "main", dependsOn: ["s1"], status: "pending" },
-      ],
-    };
-    usePlanStore.getState().applyEntry({ type: "custom", customType: "rspi-plan", id: "ep1", parentId: null, timestamp: "2026-11-26T12:00:00Z", data: draftPlan });
-    receive({ type: "extension_ui_request", id: "p1", method: "select", title: "确认执行计划 20261126-flood", options: ["执行", "修改", "取消"] });
+    receive({ type: "extension_ui_request", id: "sel-1", method: "select", title: "选择重采样方法", options: ["nearest", "bilinear"] });
     render(<InlineUiRequestList onRespond={onRespond} />);
-    expect(screen.getByText("提取洪水淹没范围")).toBeInTheDocument();
-    expect(screen.getByText("调用洪水分割")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "执行" }));
-    expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "p1", value: "执行" });
-
-    act(() => {
-      useUiRequestStore.getState().resolveRequest("p1");
-      receive({ type: "extension_ui_request", id: "sel-1", method: "select", title: "选择重采样方法", options: ["nearest", "bilinear"] });
-    });
+    await user.click(screen.getByRole("button", { name: "bilinear" }));
+    expect(onRespond).toHaveBeenCalledWith({ type: "extension_ui_response", id: "sel-1", value: "bilinear" });
     await user.click(screen.getByRole("button", { name: "取消" }));
     expect(onRespond).toHaveBeenLastCalledWith({ type: "extension_ui_response", id: "sel-1", cancelled: true });
+  });
+
+  test("UserInputCard 支持多题页签切换、推荐标识、其他自定义输入、Inline/Modal 草稿同步与 JSON 提交", async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn<(r: RpcExtensionUIResponse) => boolean>(() => true);
+    const payload: UserInputRequestPayload = {
+      kind: "rspi-user-input",
+      questions: [
+        {
+          id: "method",
+          header: "提取方法",
+          question: "倾向采用哪种水体提取方法？",
+          options: [
+            { label: "MNDWI 阈值法 (Recommended)", description: "适合绿光与短波红外清晰的光学影像" },
+            { label: "NDWI 阈值法", description: "仅使用绿光与近红外波段" },
+          ],
+          isOther: true,
+        },
+        {
+          id: "output",
+          header: "输出格式",
+          question: "需要输出哪种结果文件？",
+          options: [
+            { label: "GeoJSON 矢量", description: "便于地图叠加与面积统计" },
+            { label: "二值 GeoTIFF", description: "保留像元级掩膜" },
+          ],
+          isOther: true,
+        },
+      ],
+    };
+    receive({
+      type: "extension_ui_request",
+      id: "ui-clarify",
+      method: "editor",
+      title: "需要确认方案细节",
+      prefill: JSON.stringify(payload),
+    });
+    renderBoth(onRespond);
+
+    const card = screen.getByRole("region", { name: "需要澄清" });
+    expect(card.querySelector('[data-icon="HelpCircle"]')).not.toBeNull();
+    expect(within(card).getByText("推荐")).toBeVisible();
+    expect(within(card).getByText("适合绿光与短波红外清晰的光学影像")).toBeVisible();
+
+    const submitBtn = within(card).getByRole("button", { name: "提交回答" });
+    expect(submitBtn).toBeDisabled();
+
+    // 选择第一题推荐项后自动推进到第二题
+    await user.click(within(card).getByRole("radio", { name: /MNDWI 阈值法/ }));
+    expect(within(card).getByText("需要输出哪种结果文件？")).toBeVisible();
+    expect(within(card).getByText("已答 1/2")).toBeVisible();
+    expect(submitBtn).toBeDisabled();
+
+    // 第二题选「其他」：空输入时提交禁用，输入自定义内容后启用，并同步到放大弹窗
+    await user.click(within(card).getByRole("radio", { name: /其他/ }));
+    const customInput = within(card).getByLabelText("输出格式 自定义输入");
+    expect(submitBtn).toBeDisabled();
+    await user.type(customInput, "同时输出 GeoJSON 与统计表");
+    expect(within(card).getByText("已答 2/2")).toBeVisible();
+    expect(submitBtn).toBeEnabled();
+
+    // 切回第一题确认已选状态仍保持，再点放大查看提交
+    await user.click(within(card).getByRole("tab", { name: /1\.\s*提取方法/ }));
+    expect(within(card).getByRole("radio", { name: /MNDWI 阈值法/ })).toHaveAttribute("aria-checked", "true");
+
+    await user.click(within(card).getByRole("button", { name: "放大查看" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("需要澄清")).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "提交回答" }));
+
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    const call = onRespond.mock.calls[0][0] as Extract<RpcExtensionUIResponse, { value: string }>;
+    expect(call).toMatchObject({ type: "extension_ui_response", id: "ui-clarify" });
+    expect(JSON.parse(call.value)).toEqual({
+      answers: {
+        method: { answers: ["MNDWI 阈值法 (Recommended)"] },
+        output: { answers: ["同时输出 GeoJSON 与统计表"] },
+      },
+    });
   });
 
   test("input/editor 支持提交与取消，且 Inline 与 Modal 双向同步草稿并在多弹窗切换间互不串扰", async () => {

@@ -3,8 +3,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAsset } from "@rspi/core";
-import { currentPlan, savePlan } from "@rspi/core/tasks";
-import type { Plan } from "@rspi/protocol";
+import { currentTask } from "@rspi/core/tasks";
 import { afterEach, expect, test, vi } from "vitest";
 import { extensionHarness, makeTempDirs } from "../../../cli/src/__fixtures__/extension-harness.js";
 import subagent, { boundedText, listAvailableRoles, runChild, SubagentWorkerPool } from "./index.js";
@@ -59,7 +58,7 @@ test("runChild tracks stream/usage/log, enforces maxTurns/abort/idleTimeout, and
   await expect(runChild({ cli, cwd, args: [], env: {}, maxTurns: 1 })).rejects.toThrow("超过角色最大轮数");
 });
 
-test("dispatch validates plan steps, runs concurrent pool, forwards entries, and closes implicit/explicit tasks", async () => {
+test("dispatch runs parallel subtasks freely without a plan, reuses active task container, and forwards entries", async () => {
   const root = tmp.create("rspi-dispatch-"), agentDir = join(root, "agent"), cwd = join(root, "project");
   mkdirSync(join(agentDir, "agents"), { recursive: true }); mkdirSync(join(cwd, ".pi"), { recursive: true });
   vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
@@ -75,30 +74,26 @@ test("dispatch validates plan steps, runs concurrent pool, forwards entries, and
   const dispatch = h.tools.get("dispatch")!;
 
   await expect(dispatch("c1", { tasks: Array.from({ length: 5 }, () => ({ agent: "data-inspector", prompt: "x" })) }, undefined, undefined, h.ctx)).rejects.toThrow("子任务数量超过配置");
-  await expect(dispatch("c2", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s1" }, { agent: "data-inspector", prompt: "b" }] }, undefined, undefined, h.ctx)).rejects.toThrow("同一批已规划的子任务都需要指定 stepId");
-  await expect(dispatch("c3", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx)).rejects.toThrow("步骤需要已确认的计划");
-
-  const plan = savePlan(h.writer, h.ctx, { taskId: "t-plan", goal: "派遣", status: "draft", inputs: ["scene.tif"], revisions: [], steps: [
-    { id: "s1", title: "S1", executor: "data-inspector", dependsOn: [], status: "pending" },
-    { id: "s2", title: "S2", executor: "data-inspector", dependsOn: ["s1"], status: "pending" },
-    { id: "s3", title: "S3", executor: "data-inspector", dependsOn: [], status: "pending" },
-  ] });
-  await expect(dispatch("c4", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx)).rejects.toThrow("任务计划尚未获批");
-  plan.status = "approved"; savePlan(h.writer, h.ctx, plan);
-  await expect(dispatch("c5", { tasks: [{ agent: "data-inspector", prompt: "a", stepId: "s2" }] }, undefined, undefined, h.ctx)).rejects.toThrow("步骤未就绪");
-  await expect(dispatch("c6", { tasks: [{ agent: "reporter", prompt: "a", stepId: "s1" }] }, undefined, undefined, h.ctx)).rejects.toThrow("执行者不匹配");
+  await expect(dispatch("c2", { tasks: [{ agent: "missing-role", prompt: "a" }] }, undefined, undefined, h.ctx)).rejects.toThrow("找不到角色");
 
   const updates: unknown[] = [];
-  const partial = await dispatch("c8", { tasks: [{ agent: "data-inspector", prompt: "ASSET", stepId: "s1" }, { agent: "data-inspector", prompt: "FAIL", stepId: "s3" }] }, undefined, ((u: unknown) => updates.push(u)) as never, h.ctx);
+  const partial = await dispatch("c3", { tasks: [{ agent: "data-inspector", prompt: "ASSET" }, { agent: "data-inspector", prompt: "FAIL" }] }, undefined, ((u: unknown) => updates.push(u)) as never, h.ctx);
   expect((partial as { isError?: boolean }).isError).toBe(true);
   expect(updates.length).toBeGreaterThan(0);
+  const partialDetails = partial.details as { taskId: string; tasks: Array<{ stepId: string; status: string; assets: string[]; log?: string }> };
+  expect(partialDetails.tasks.map((t) => t.stepId)).toEqual(["step-1", "step-2"]);
+  expect(partialDetails.tasks[0].log).toMatch(new RegExp(`^outputs/${partialDetails.taskId}/steps/step-1/`));
   expect(h.entries.filter((e) => e.type === "custom" && e.customType === "rspi-report")).toHaveLength(1);
-  expect(getAsset(cwd, (partial.details as { tasks: Array<{ assets: string[] }> }).tasks[0].assets[0])).toBeDefined();
+  expect(getAsset(cwd, partialDetails.tasks[0].assets[0])).toBeDefined();
+  expect(currentTask(h.ctx)).toMatchObject({ taskId: partialDetails.taskId, goal: "并行子任务", status: "running" });
 
-  const latest: Plan = currentPlan(h.ctx)!; latest.steps[2].status = "skipped"; latest.status = "running"; savePlan(h.writer, h.ctx, latest);
-  const done = await dispatch("c10", { tasks: [{ agent: "data-inspector", prompt: "DONE", stepId: "s2" }] }, undefined, undefined, h.ctx);
+  // Second dispatch in the same running task reuses taskId and advances step numbering without plan_update hints
+  const done = await dispatch("c4", { tasks: [{ agent: "data-inspector", prompt: "DONE" }] }, undefined, undefined, h.ctx);
   expect((done as { isError?: boolean }).isError).toBe(false);
-  expect((done.content[0] as { text: string }).text).toContain("任务已自动闭环");
+  expect(done.details).toMatchObject({ taskId: partialDetails.taskId, tasks: [{ stepId: "step-3", status: "done", summary: "step:step-3" }] });
+  const text = (done.content[0] as { text: string }).text;
+  expect(text).toContain("step:step-3");
+  expect(text).not.toContain("plan_update");
 });
 
 test("SubagentWorkerPool reuses a warm Pi 1.6.1 AgentSession worker with role/tool/stepDir isolation", async () => {

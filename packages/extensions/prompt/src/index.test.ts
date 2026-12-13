@@ -47,12 +47,13 @@ test("injects parent workflow in rspi_env only for parent session and omits Work
   const h = extensionHarness(prompt, "/tmp/project");
   const pSec: Record<string, string> = {};
   await h.emit("before_agent_start", { systemPromptOptions: { sections: pSec } });
-  for (const s of ["Response language: zh-CN", "Role: parent session", "plan_create", "dispatch", "report_write"]) expect(pSec.rspi_env).toContain(s);
+  for (const s of ["Response language: zh-CN", "Role: parent session", "update_plan", "dispatch", "report_write"]) expect(pSec.rspi_env).toContain(s);
+  expect(pSec.rspi_env).not.toContain("plan_create");
   expect(pSec.rspi_env).not.toContain("Workspace:");
 
   vi.stubEnv("RSPI_SUBAGENT", "1"); vi.stubEnv("RSPI_STEP_DIR", "outputs/t1/steps/s1");
   const cSec: Record<string, string> = {};
   await h.emit("before_agent_start", { systemPromptOptions: { sections: cSec } });
   expect(cSec.rspi_env).toContain("Step directory: outputs/t1/steps/s1");
-  for (const s of ["Role: parent session", "plan_create", "dispatch", "report_write", "Workspace:"]) expect(cSec.rspi_env).not.toContain(s);
+  for (const s of ["Role: parent session", "plan_create", "update_plan", "dispatch", "report_write", "Workspace:"]) expect(cSec.rspi_env).not.toContain(s);
 });

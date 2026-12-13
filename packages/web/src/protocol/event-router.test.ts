@@ -1,10 +1,10 @@
-import type { Plan, SessionEntry } from "@rspi/protocol";
+import type { SessionEntry } from "@rspi/protocol";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { useChatStore } from "@/stores/chat-store";
 import { usePlanStore } from "@/stores/plan-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { dispatchServerMessage, extractPermissionMode, replayCustomEntries } from "./event-router.js";
+import { dispatchServerMessage, extractCollaborationMode, extractPermissionMode, replayCustomEntries } from "./event-router.js";
 
 const customEntry = (id: string, customType: string, data: unknown) =>
   ({ type: "custom", id, parentId: null, timestamp: "2026-12-05T12:00:00.000Z", customType, data }) as SessionEntry;
@@ -19,22 +19,31 @@ describe("event-router", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); useWorkspaceStore.setState({ invalidate: originalInvalidate }); });
 
-  test("extractPermissionMode 提取最后一条有效的 rspi-permission 权限模式", () => {
+  test("extractPermissionMode / extractCollaborationMode 提取最后一条有效模式", () => {
     expect(extractPermissionMode([
       customEntry("1", "rspi-permission", { mode: "yolo" }),
       customEntry("2", "rspi-permission", { mode: "invalid" }),
       customEntry("3", "rspi-permission", { mode: "default" }),
     ])).toBe("default");
     expect(extractPermissionMode([])).toBeUndefined();
+
+    expect(extractCollaborationMode([
+      customEntry("1", "rspi-mode", { mode: "plan" }),
+      customEntry("2", "rspi-mode", { mode: "unknown" }),
+    ])).toBe("plan");
+    expect(extractCollaborationMode([
+      customEntry("1", "rspi-mode", { mode: "plan" }),
+      customEntry("2", "rspi-mode", { mode: "default" }),
+    ])).toBe("default");
+    expect(extractCollaborationMode([])).toBeUndefined();
   });
 
-  test("replayCustomEntries 回放计划/任务/报告并对 rspi-asset 触发缓存失效，忽略 global memory", () => {
+  test("replayCustomEntries 回放任务/报告/执行清单并对 rspi-asset 触发缓存失效，忽略 global memory", () => {
     const onLedgerReplay = vi.fn();
     const invalidateSpy = vi.spyOn(useWorkspaceStore.getState(), "invalidate");
-    const plan: Plan = { taskId: "t1", goal: "洪水提取", status: "running", inputs: [], steps: [], revisions: [] };
     replayCustomEntries([
-      customEntry("e1", "rspi-plan", plan),
-      customEntry("e2", "rspi-task", { taskId: "t1" }),
+      customEntry("e1", "rspi-task", { taskId: "t1", goal: "洪水提取", status: "running" }),
+      customEntry("e2", "rspi-checklist", { explanation: "步骤更新", plan: [{ step: "勘查影像", status: "completed" }, { step: "计算水体指数", status: "in_progress" }] }),
       customEntry("e3", "rspi-report", { taskId: "t1", path: "reports/summary.md" }),
       customEntry("e4", "rspi-asset", { assetId: "a1", kind: "raster", localPath: "outputs/flood.tif" }),
       customEntry("e5", "rspi-files", { paths: ["inputs/dem.tif"] }),
@@ -43,19 +52,23 @@ describe("event-router", () => {
       customEntry("e8", "rspi-settings", { section: "mcp" }),
     ], "history", onLedgerReplay);
 
-    expect(usePlanStore.getState().plansByTaskId.t1?.goal).toBe("洪水提取");
+    expect(usePlanStore.getState().tasks.find((t) => t.taskId === "t1")?.goal).toBe("洪水提取");
+    expect(usePlanStore.getState().checklist).toEqual({
+      explanation: "步骤更新",
+      plan: [{ step: "勘查影像", status: "completed" }, { step: "计算水体指数", status: "in_progress" }],
+    });
     expect(onLedgerReplay).toHaveBeenCalledWith("t1");
     expect(onLedgerReplay).not.toHaveBeenCalledWith();
     expect(invalidateSpy).toHaveBeenCalledWith(["inputs/dem.tif"]);
     expect(invalidateSpy).toHaveBeenCalledWith([".pi/rspi/memory/lessons.md"]);
     expect(invalidateSpy).not.toHaveBeenCalledWith([".pi/rspi/memory/global.md"]);
     expect(invalidateSpy).toHaveBeenCalledWith(["settings/mcp"], false);
-    expect(invalidateSpy).toHaveBeenCalledWith(["outputs/t1/plan.json", "reports/summary.md", "outputs/flood.tif"]);
+    expect(invalidateSpy).toHaveBeenCalledWith(["reports/summary.md", "outputs/flood.tif"]);
   });
 
   test("dispatchServerMessage 分发 history/event/project_change/session_state/ui_resolved/command_error", () => {
     const cb = {
-      onCursor: vi.fn(), onSessionState: vi.fn(), onSessionRenamed: vi.fn(), onPermissionMode: vi.fn(),
+      onCursor: vi.fn(), onSessionState: vi.fn(), onSessionRenamed: vi.fn(), onPermissionMode: vi.fn(), onCollaborationMode: vi.fn(),
       onCommandError: vi.fn(), onRefreshSessions: vi.fn(), onProjectTrustChange: vi.fn(), onCustomMessageEnd: vi.fn(), onLedgerReplay: vi.fn(),
     };
     const invalidateSpy = vi.spyOn(useWorkspaceStore.getState(), "invalidate");
@@ -67,20 +80,30 @@ describe("event-router", () => {
     dispatchServerMessage("s1", { type: "project_change", change: { customType: "rspi-settings", data: { section: "mcp" } } } as never, cb);
     expect(invalidateSpy).toHaveBeenCalledWith(["settings/mcp"], false);
 
-    dispatchServerMessage("s1", { type: "history", seq: 5, leafId: "e1", entries: [customEntry("e1", "rspi-permission", { mode: "yolo" })] } as never, cb);
-    expect(cb.onCursor).toHaveBeenCalledWith({ lastSeq: 5, lastEntryId: "e1" });
+    dispatchServerMessage("s1", {
+      type: "history", seq: 5, leafId: "e2",
+      entries: [customEntry("e1", "rspi-permission", { mode: "yolo" }), customEntry("e2", "rspi-mode", { mode: "plan" })],
+    } as never, cb);
+    expect(cb.onCursor).toHaveBeenCalledWith({ lastSeq: 5, lastEntryId: "e2" });
     expect(cb.onPermissionMode).toHaveBeenCalledWith("s1", "yolo");
+    expect(cb.onCollaborationMode).toHaveBeenCalledWith("s1", "plan");
 
-    dispatchServerMessage("s1", { type: "event", seq: 6, payload: { type: "session_info_changed", name: "新会话名" } } as never, cb);
+    dispatchServerMessage("s1", {
+      type: "event", seq: 6,
+      payload: { type: "entry_appended", entry: customEntry("e3", "rspi-mode", { mode: "default" }) },
+    } as never, cb);
+    expect(cb.onCollaborationMode).toHaveBeenLastCalledWith("s1", "default");
+
+    dispatchServerMessage("s1", { type: "event", seq: 7, payload: { type: "session_info_changed", name: "新会话名" } } as never, cb);
     expect(cb.onSessionRenamed).toHaveBeenCalledWith("s1", "新会话名");
-    dispatchServerMessage("s1", { type: "event", seq: 7, payload: { type: "agent_settled" } } as never, cb);
+    dispatchServerMessage("s1", { type: "event", seq: 8, payload: { type: "agent_settled" } } as never, cb);
     expect(cb.onRefreshSessions).toHaveBeenCalledTimes(1);
 
-    dispatchServerMessage("s1", { type: "event", seq: 8, payload: { type: "tool_execution_start", toolCallId: "tc-write", toolName: "write", args: { path: "outputs/res.geojson" } } } as never, cb);
-    dispatchServerMessage("s1", { type: "event", seq: 9, payload: { type: "tool_execution_end", toolCallId: "tc-write", toolName: "write", isError: false, result: { content: [] } } } as never, cb);
+    dispatchServerMessage("s1", { type: "event", seq: 9, payload: { type: "tool_execution_start", toolCallId: "tc-write", toolName: "write", args: { path: "outputs/res.geojson" } } } as never, cb);
+    dispatchServerMessage("s1", { type: "event", seq: 10, payload: { type: "tool_execution_end", toolCallId: "tc-write", toolName: "write", isError: false, result: { content: [] } } } as never, cb);
     expect(invalidateSpy).toHaveBeenCalledWith(["outputs/res.geojson"]);
 
-    dispatchServerMessage("s1", { type: "event", seq: 10, payload: { type: "message_end", message: { role: "custom", display: true } } } as never, cb);
+    dispatchServerMessage("s1", { type: "event", seq: 11, payload: { type: "message_end", message: { role: "custom", display: true } } } as never, cb);
     expect(cb.onCustomMessageEnd).toHaveBeenCalledTimes(1);
 
     dispatchServerMessage("s1", { type: "session_state", state: { status: "idle", pendingUiCount: 0 } }, cb);

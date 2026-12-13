@@ -1,6 +1,8 @@
+import type { ChecklistStep } from "@rspi/protocol";
 import { useState } from "react";
-import { AlertCircle, ExternalLink, MapPin } from "@/components/icons";
+import { AlertCircle, Check, ExternalLink, MapPin } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { fileUrl } from "@/protocol/rest";
 import { openMapView } from "@/stores/map-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -77,26 +79,58 @@ export function DispatchCard({ toolCall }: ToolCardProps) {
   );
 }
 
-export function PlanCard({ toolCall }: ToolCardProps) {
-  const data = resultData(toolCall), plan = record(data.plan ?? data), steps = plan.steps ?? data.ready;
-  if (!Array.isArray(steps) && typeof plan.goal !== "string") return <DefaultToolCard toolCall={toolCall} />;
+const CHECKLIST_STATUSES = new Set(["pending", "in_progress", "completed"]);
+
+export function ChecklistToolCard({ toolCall }: ToolCardProps) {
+  const data = resultData(toolCall);
+  const rawPlan = Array.isArray(data.plan) ? data.plan : Array.isArray(toolCall.args.plan) ? toolCall.args.plan : null;
+  if (!rawPlan) return <DefaultToolCard toolCall={toolCall} />;
+  const steps: ChecklistStep[] = rawPlan
+    .map(record)
+    .filter((item) => typeof item.step === "string" && item.step.trim().length > 0 && typeof item.status === "string" && CHECKLIST_STATUSES.has(item.status))
+    .map((item) => ({ step: item.step as string, status: item.status as ChecklistStep["status"] }));
+  if (!steps.length) return <DefaultToolCard toolCall={toolCall} />;
+  const explanation = typeof data.explanation === "string" && data.explanation.trim()
+    ? data.explanation.trim()
+    : typeof toolCall.args.explanation === "string" && toolCall.args.explanation.trim()
+      ? toolCall.args.explanation.trim()
+      : undefined;
+  const completed = steps.filter((s) => s.status === "completed").length;
+
   return (
     <DefaultToolCard toolCall={toolCall} preview={
       <div className="space-y-2">
-        {typeof plan.goal === "string" && <div className="text-[14px] font-medium text-foreground">{plan.goal}</div>}
-        {Array.isArray(steps) && (
-          <ol className="space-y-1">
-            {steps.map((item, i) => {
-              const step = record(item);
-              return (
-                <li key={i} className="flex items-baseline gap-2 text-[13px] leading-[1.5]">
-                  <span className="w-5 shrink-0 font-semibold tabular-nums text-muted-foreground">{i + 1}</span>
-                  <span className="min-w-0 flex-1 text-foreground">{typeof item === "string" ? item : [step.id, step.title, step.status].filter(Boolean).join(" · ")}</span>
-                </li>
-              );
-            })}
-          </ol>
-        )}
+        <div className="text-[13px] font-medium tabular-nums text-primary">已更新清单 · {completed}/{steps.length}</div>
+        {explanation && <p className="text-[13px] leading-[1.5] text-muted-foreground">{explanation}</p>}
+        <ul className="space-y-1">
+          {steps.map((item, idx) => (
+            <li key={`${idx}-${item.step}`} className="flex items-start gap-2 text-[13px] leading-[1.5]">
+              {item.status === "completed" ? (
+                <Check className="scale-75 text-success" />
+              ) : item.status === "in_progress" ? (
+                <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
+                  <span className="size-2 rounded-full bg-primary" />
+                </span>
+              ) : (
+                <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center">
+                  <span className="size-2 rounded-full border border-border-strong" />
+                </span>
+              )}
+              <span
+                className={cn(
+                  "min-w-0 flex-1",
+                  item.status === "completed"
+                    ? "text-muted-foreground line-through"
+                    : item.status === "in_progress"
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground",
+                )}
+              >
+                {item.step}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
     } />
   );

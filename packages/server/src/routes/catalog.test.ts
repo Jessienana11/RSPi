@@ -79,3 +79,28 @@ test("Catalog.sessions() 并发冷读不返回空列表且同 tick 新增文件�
   await writeFile(extra, JSON.stringify({ type: "session", version: 3, id: "same-tick", cwd: root, timestamp: "2026-01-01T00:00:00Z" }) + "\n");
   expect((await fresh.sessions(project)).map((s) => s.id)).toContain("same-tick");
 });
+
+test("describe() 扫描 rspi-mode 与 rspi-permission 并恢复最新协作模式", async () => {
+  const project = await catalog.register(root, "模式恢复");
+  const base = await catalog.createSession(project, "默认模式");
+  expect((await new Catalog(join(dir, "agent")).session(base.id))).toMatchObject({ permissionMode: "default", collaborationMode: "default" });
+
+  const folder = join(root, ".pi/sessions"), ts = "2026-01-01T00:00:00Z", file = join(folder, "modes.jsonl");
+  const writeEntries = (extra: unknown[]) => writeFile(file, [
+    { type: "session", version: 3, id: "mode-s", cwd: root, timestamp: ts },
+    ...extra,
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+
+  await writeEntries([
+    { type: "custom", customType: "rspi-permission", id: "p1", parentId: null, timestamp: ts, data: { mode: "yolo" } },
+    { type: "custom", customType: "rspi-mode", id: "m1", parentId: "p1", timestamp: ts, data: { mode: "plan" } },
+    { type: "custom", customType: "rspi-mode", id: "m2", parentId: "m1", timestamp: ts, data: { mode: "invalid" } },
+  ]);
+  expect(await new Catalog(join(dir, "agent")).session("mode-s")).toMatchObject({ permissionMode: "yolo", collaborationMode: "plan" });
+
+  await writeEntries([
+    { type: "custom", customType: "rspi-mode", id: "m1", parentId: null, timestamp: ts, data: { mode: "plan" } },
+    { type: "custom", customType: "rspi-mode", id: "m2", parentId: "m1", timestamp: ts, data: { mode: "default" } },
+  ]);
+  expect(await new Catalog(join(dir, "agent")).session("mode-s")).toMatchObject({ permissionMode: "default", collaborationMode: "default" });
+});

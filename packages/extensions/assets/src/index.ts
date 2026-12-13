@@ -1,7 +1,7 @@
 import { matchesGlob } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { configFor, getAsset, isDisplayOnlyRef, listAssetsByIdsOrTask, listProjectAssets, stringEnum, toolJson, upsertAsset } from "@rspi/core";
-import { activeTaskId, currentPlan } from "@rspi/core/tasks";
+import { configFor, getAsset, isDisplayOnlyRef, listProjectAssets, stringEnum, toolJson, upsertAsset } from "@rspi/core";
+import { activeTaskId } from "@rspi/core/tasks";
 import type { GeoAsset } from "@rspi/protocol";
 import { Type } from "typebox";
 
@@ -34,10 +34,10 @@ export default function assets(pi: ExtensionAPI) {
     },
   });
   pi.on("before_agent_start", (ev, ctx) => {
-    const plan = currentPlan(ctx), task = activeTaskId(ctx), refs = [...new Set([...(plan?.inputs ?? []), ...(plan?.steps.flatMap((s) => s.inputs ?? []) ?? [])])];
-    const items = listAssetsByIdsOrTask(ctx.cwd, refs, task), seen = new Set(items.map((a) => a.assetId));
-    for (const ref of refs) if (!seen.has(ref)) { const a = getAsset(ctx.cwd, ref); if (a && !seen.has(a.assetId)) { seen.add(a.assetId); items.push(a); } }
-    if (items.length) ev.systemPromptOptions.sections.rspi_assets = items.slice(0, 40).map(summary).join("\n");
+    const task = activeTaskId(ctx);
+    const taskItems = task ? listProjectAssets(ctx.cwd, task) : [];
+    const items = taskItems.length ? taskItems : listProjectAssets(ctx.cwd);
+    if (items.length) ev.systemPromptOptions.sections.rspi_assets = items.slice(-40).map(summary).join("\n");
   });
   pi.on("tool_call", (ev, ctx) => {
     const srv = /^mcp__(.+?)__/.exec(ev.toolName)?.[1];

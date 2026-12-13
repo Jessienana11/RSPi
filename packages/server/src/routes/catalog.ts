@@ -5,13 +5,13 @@ import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { hasTrustRequiringProjectResources, parseSessionEntries, ProjectTrustStore, SessionManager, SettingsManager, type SessionHeader } from "@earendil-works/pi-coding-agent";
 import { getProjectPaths } from "@rspi/core/paths";
-import type { PermissionMode, Project, SessionSummary } from "@rspi/protocol";
+import type { CollaborationMode, PermissionMode, Project, SessionSummary } from "@rspi/protocol";
 import { HTTPException } from "hono/http-exception";
 import { ensureProjectDirectory, fileError, insideDir, openAllowedFile, resolveAllowedFile } from "../files/paths.js";
 import type { LiveSession, SessionPool, SessionTarget } from "../sessions/pool.js";
 import { readJson, stampPaths, updateJson } from "./json-store.js";
 
-export type StoredSession = SessionSummary & SessionTarget & { formatVersion: number; permissionMode?: PermissionMode; hasUserMessage?: boolean };
+export type StoredSession = SessionSummary & SessionTarget & { formatVersion: number; permissionMode?: PermissionMode; collaborationMode?: CollaborationMode; hasUserMessage?: boolean };
 interface FileCache { ino: bigint; mtime: bigint; size: bigint; session?: StoredSession }
 
 const missingProject = () => new HTTPException(404, { message: "项目不存在" });
@@ -23,9 +23,9 @@ async function describe(project: Project, sessionFile: string): Promise<StoredSe
   const { handle } = await openAllowedFile(project.rootPath, sessionFile);
   const s = handle.createReadStream({ autoClose: false }), rl = createInterface({ input: s, crlfDelay: Infinity });
   try {
-    let header: SessionHeader | undefined, name: string | undefined, permissionMode: PermissionMode = "default", hasUserMessage = false;
+    let header: SessionHeader | undefined, name: string | undefined, permissionMode: PermissionMode = "default", collaborationMode: CollaborationMode = "default", hasUserMessage = false;
     for await (const line of rl) {
-      if (!line.trim() || (header && !line.includes('"session_info"') && !line.includes('"rspi-permission"') && !line.includes('"role":"user"') && !line.includes('"role": "user"'))) continue;
+      if (!line.trim() || (header && !line.includes('"session_info"') && !line.includes('"rspi-permission"') && !line.includes('"rspi-mode"') && !line.includes('"role":"user"') && !line.includes('"role": "user"'))) continue;
       const [e] = parseSessionEntries(line);
       if (!header) {
         if (e?.type !== "session" || typeof e.id !== "string" || !e.id || typeof e.cwd !== "string" || !isAbsolute(e.cwd)) return;
@@ -33,10 +33,11 @@ async function describe(project: Project, sessionFile: string): Promise<StoredSe
         header = e;
       } else if (e?.type === "session_info") name = typeof e.name === "string" ? e.name.trim() || undefined : undefined;
       else if (e?.type === "custom" && e.customType === "rspi-permission") { const m = (e.data as { mode?: unknown } | undefined)?.mode; if (m === "yolo" || m === "default") permissionMode = m; }
+      else if (e?.type === "custom" && e.customType === "rspi-mode") { const m = (e.data as { mode?: unknown } | undefined)?.mode; if (m === "plan" || m === "default") collaborationMode = m; }
       else if (e?.type === "message" && e.message?.role === "user") hasUserMessage = true;
     }
     if (!header) return;
-    return { id: header.id, projectId: project.id, rootPath: project.rootPath, sessionFile, name, updatedAt: (await handle.stat()).mtime.toISOString(), formatVersion: header.version ?? 1, permissionMode, hasUserMessage };
+    return { id: header.id, projectId: project.id, rootPath: project.rootPath, sessionFile, name, updatedAt: (await handle.stat()).mtime.toISOString(), formatVersion: header.version ?? 1, permissionMode, collaborationMode, hasUserMessage };
   } finally { rl.close(); s.destroy(); await handle.close(); }
 }
 

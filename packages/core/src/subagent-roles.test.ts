@@ -8,8 +8,8 @@ describe("STATIC_TOOL_CATALOG & subagent-roles", () => {
   it("keeps unique static catalog IDs and recognizes builtin role names", () => {
     const ids = STATIC_TOOL_CATALOG.map((i) => i.id);
     expect(new Set(ids).size).toBe(ids.length);
-    for (const id of ["geo_*", "mcp__*", "read", "geo_inspect", "dispatch", "report_write"]) expect(ids).toContain(id);
-    expect(ids).not.toContain("asset_stage");
+    for (const id of ["geo_*", "mcp__*", "read", "geo_inspect", "update_plan", "request_user_input", "dispatch", "report_write"]) expect(ids).toContain(id);
+    for (const removed of ["asset_stage", "plan_*", "plan_create", "plan_ready", "plan_update"]) expect(ids).not.toContain(removed);
     for (const name of BUILTIN_SUBAGENT_NAMES) expect(isBuiltinSubagentName(name)).toBe(true);
     expect(isBuiltinSubagentName("custom-agent")).toBe(false);
   });

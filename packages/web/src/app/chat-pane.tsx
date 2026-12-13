@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { ChecklistDock } from "@/chat/checklist-dock";
 import { Composer } from "@/chat/composer";
 import { MessageList } from "@/chat/message-list";
 import { AlertCircle, Archive, ArchiveRestore, PanelLeftOpen, PanelRightOpen, RefreshCw, ShieldAlert, WifiOff } from "@/components/icons";
@@ -48,7 +49,8 @@ export function ChatPane({ stage, openSidebar, openWorkspace }: ChatPaneProps) {
   const sessions = useSessionStore((s) => s.sessions), activeSessionId = useSessionStore((s) => s.activeSessionId);
   const draftSessionId = useSessionStore((s) => s.draftSessionId), connectionStatus = useSessionStore((s) => s.connectionStatus);
   const sessionState = useSessionStore((s) => s.sessionState), slashCommands = useSessionStore((s) => s.slashCommands);
-  const draftPermissionMode = useSessionStore((s) => s.draftPermissionMode), draftFocusRevision = useSessionStore((s) => s.draftFocusRevision);
+  const draftPermissionMode = useSessionStore((s) => s.draftPermissionMode), draftCollaborationMode = useSessionStore((s) => s.draftCollaborationMode);
+  const draftFocusRevision = useSessionStore((s) => s.draftFocusRevision);
   const lastError = useSessionStore((s) => s.lastError), pendingDialogs = useUiRequestStore((s) => s.pendingDialogs);
   const fileReference = useWorkspaceStore((s) => s.fileReference);
 
@@ -105,6 +107,7 @@ export function ChatPane({ stage, openSidebar, openWorkspace }: ChatPaneProps) {
           </GlassPanel>
         )}
         {((!isWelcome && !isArchived) || pendingDialogs.length > 0) && <TaskStatus running={running} />}
+        {!isWelcome && !isArchived && <ChecklistDock />}
         {isArchived && activeSession ? (
           <div className="shrink-0 px-8 pb-6 pt-2">
             <div className="mx-auto flex max-w-[720px] items-center justify-between gap-4 rounded-2xl bg-fill px-5 py-4">
@@ -116,9 +119,12 @@ export function ChatPane({ stage, openSidebar, openWorkspace }: ChatPaneProps) {
           <Composer variant={isWelcome ? "floating" : "docked"} isRunning={running} isDormant={!isArchived && connectionStatus === "dormant"}
             disabled={!activeProjectId} projectId={activeProjectId} sessionId={activeSessionId} draftSessionId={draftSessionId} focusTrigger={draftFocusRevision}
             currentModel={sessionState?.model ?? null} thinkingLevel={sessionState?.thinkingLevel} availableThinkingLevels={sessionState?.availableThinkingLevels}
-            permissionMode={activeSessionId ? (sessionState?.permissionMode ?? "default") : draftPermissionMode} contextUsage={sessionState?.contextUsage}
+            permissionMode={activeSessionId ? (sessionState?.permissionMode ?? "default") : draftPermissionMode}
+            collaborationMode={activeSessionId ? (sessionState?.collaborationMode ?? "default") : draftCollaborationMode}
+            contextUsage={sessionState?.contextUsage}
             slashCommands={slashCommands} allowReferenceFiles={isWelcome} onSelectModel={(p, m) => actions.selectModel(p, m)}
             onSelectThinkingLevel={(l) => actions.setThinkingLevel(l)} onSelectPermissionMode={(m) => actions.setPermissionMode(m)}
+            onSelectCollaborationMode={(m) => actions.setCollaborationMode(m)}
             onSend={(i) => actions.sendPrompt(i)} onCompact={(c) => actions.compactSession(c)} onAbort={actions.abortRun} />
         )}
       </div>

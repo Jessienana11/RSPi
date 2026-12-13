@@ -26,17 +26,18 @@
 ## 编码风格 & 命名规范
 
 - TypeScript（ESM、`strict`），2 空格缩进；统一遵循根目录格式化与 lint 配置。
-- 文件用 `kebab-case`（如 `task-store.ts`），类型用 `PascalCase`；工具与状态条目遵循 `geo_*`、`asset_*`、`plan_*`、`rspi-*` 前缀，配置经 TypeBox 校验。
+- 文件用 `kebab-case`（如 `task-store.ts`），类型用 `PascalCase`；工具与状态条目遵循 `geo_*`、`asset_*`、`memory_*`、`rspi-*` 前缀（规划与清单工具为 `update_plan` / `request_user_input`），配置经 TypeBox 校验。
 
 ## 测试指南
 
 - 框架：Vitest，测试文件命名为 `*.test.ts` / `*.test.tsx`，通过 `pnpm test` 执行。
-- 关键模块需覆盖：扩展加载顺序与跨提供商工具 JSON Schema / 静态工具目录对齐审计、子智能体角色清单注入与压缩模型路由、内置 `SYSTEM.md` 系统提示词替换与遗留 `APPEND_SYSTEM.md` 迁移、矢量 CRS 守卫、`display_only` 定量守卫、`bashAllowlist` 元字符拦截、严格配置校验与 `rspi doctor` 配置检查、SQLite WAL 内部账本（v3 迁移）与伴随文件发现（含无扩展名 ENVI `.hdr`），以及 Web 后端的会话池/断线恢复/审批挂起/归档只读/自动命名、显式项目信任与项目级连接器/模型提供方（预设厂商目录能力只读与附加模型发现）/智能体与系统提示词/子智能体/技能（含 Pi 原生启停与本地导入）/工具目录/天地图底图设置读写、文件服务与 `inputs/` 删除的 `realpath` 校验、按文件路径的栅格视图渲染缓存与 CRS 查询，以及前端草稿会话、无资产感知工作台（4 页签与按路径直开地图）、级联菜单安全三角区、分组工具选择器与 `design-lint.test.ts` 视觉规范校验。
+- 关键模块需覆盖：扩展加载顺序与跨提供商工具 JSON Schema / 静态工具目录对齐审计、双轨任务规划（`default` / `plan` 协作模式切换与 `rspi-mode` 恢复、`update_plan` / `request_user_input` 模式门控与 RPC/TUI 路径、`<proposed_plan>` 解析、轻量任务目录容器与自由并行 `dispatch` / 任务自动收口）、子智能体角色清单注入与压缩模型路由、内置 `SYSTEM.md` 系统提示词替换与遗留 `APPEND_SYSTEM.md` 迁移、矢量 CRS 守卫、`display_only` 定量守卫、`bashAllowlist` 元字符拦截、严格配置校验与 `rspi doctor` 配置检查、SQLite WAL 内部账本（v3 迁移）与伴随文件发现（含无扩展名 ENVI `.hdr`），以及 Web 后端的会话池/断线恢复/审批与澄清挂起/协作模式切换与恢复（`set_collaboration_mode`）/归档只读/自动命名、显式项目信任与项目级连接器/模型提供方（预设厂商目录能力只读与附加模型发现）/智能体与系统提示词/子智能体/技能（含 Pi 原生启停与本地导入）/工具目录/天地图底图设置读写、文件服务与 `inputs/` 删除的 `realpath` 校验、按文件路径的栅格视图渲染缓存与 CRS 查询，以及前端草稿会话（含 `draftCollaborationMode`）、无资产感知工作台（3 页签地图/文件/报告与按路径直开地图）、内联非阻塞方案卡片/多题澄清卡片/可折叠进度清单条与 `Shift+Tab` 模式切换、级联菜单安全三角区、分组工具选择器与 `design-lint.test.ts` 视觉规范校验。
 
 ## 架构与安全约束
 
 - 不 fork Pi、不做 TUI 专属开发；扩展严格按 `permission→assets→geo→plan→subagent→memory→report→context→prompt` 加载。
 - 系统提示词通过随 CLI 分发的内置 `SYSTEM.md` 直接替换 Pi 默认编程助手提示词（用户自定义 `~/.rspi/SYSTEM.md` 优先，`rspi init` 不复制提示词文件）；`extensions/prompt` 禁止清空 `appendSystemPrompt`（子智能体角色指令与项目 `.pi/APPEND_SYSTEM.md` 依赖该字段），且 `SYSTEM.md` 保持角色中立（父会话专属流程仅在非子智能体时注入 `rspi_env`）。
+- 任务规划采用「Plan Mode + 轻量 Checklist」双轨解耦模式：Plan Mode 仅通过 `rspi_collaboration_mode` 提示词软约束只读勘查（`extensions/permission` 不按规划模式拦截写工具），硬门控仅限控制类工具（Plan Mode 禁 `update_plan`，Default 模式与子智能体禁 `request_user_input`）；`dispatch` 自由并行派遣，`task-store` 仅作轻量任务产物目录容器（`outputs/<task-id>/`）。
 - 核心能力不依赖外部 MCP 服务（保留 Pi 原生可选 MCP 连接，不含传输适配器）；`geotiff.js` 仅限轻量窗口计算；资产账本仅限后端与扩展内部治理（前端无资产感知）；`display_only` 资产禁入定量工具；文件接口与视图服务强制 `realpath` 校验。
 - 后端的功能接口实现的技术细节不要以文字的形式在前端说明，前端只保留面向产品用户的简洁的功能使用，并严格遵循 [DESIGN.md](./DESIGN.md)（Geist 字体、Reicon 图标、4px 栅格与 `design-lint.test.ts`）。
 

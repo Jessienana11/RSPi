@@ -25,7 +25,10 @@ test("协议命令与重连游标严格校验", () => {
     { type: "set_model", provider: "p", modelId: "m", thinkingLevel: "high" },
     { type: "set_thinking_level", level: "high" },
     { type: "set_permission_mode", mode: "yolo" },
+    { type: "set_collaboration_mode", mode: "plan" },
+    { type: "set_collaboration_mode", mode: "default" },
     { type: "compact", customInstructions: "保留资产" },
+    { type: "ui_response", response: { type: "extension_ui_response", id: "u1", value: '{"answers":{"q1":{"answers":["opt1"]}}}' } },
   ]) expect(parseCommand(JSON.stringify(ok))).toEqual(ok);
 
   for (const bad of [
@@ -36,6 +39,9 @@ test("协议命令与重连游标严格校验", () => {
     JSON.stringify({ type: "set_model", provider: "test" }),
     JSON.stringify({ type: "set_thinking_level", level: "invalid" }),
     JSON.stringify({ type: "set_permission_mode", mode: "admin" }),
+    JSON.stringify({ type: "set_collaboration_mode", mode: "auto" }),
+    JSON.stringify({ type: "set_collaboration_mode", mode: "plan", extra: true }),
+    JSON.stringify({ type: "set_collaboration_mode" }),
     JSON.stringify({ type: "bash", command: "ls" }),
     JSON.stringify({ type: "ui_response", response: { id: "u1" } }),
     JSON.stringify({ type: "ui_response", response: { type: "extension_ui_response", id: "u1", cancelled: false } }),

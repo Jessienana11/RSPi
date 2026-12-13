@@ -22,7 +22,7 @@ describe("App Apple-style resizable workbench", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  test("渲染三栏可调布局、4 个业务 Tab、偏好设置弹窗、宽度拖拽/键盘与折叠展开", async () => {
+  test("渲染三栏可调布局、3 个业务 Tab、偏好设置弹窗、宽度拖拽/键盘与折叠展开", async () => {
     const user = userEvent.setup();
     Object.defineProperty(window, "innerWidth", { value: 1440, configurable: true });
     useSessionStore.setState({
@@ -42,7 +42,8 @@ describe("App Apple-style resizable workbench", () => {
     expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /压缩上下文/ })).not.toBeInTheDocument();
 
-    for (const label of ["地图", "计划", "文件", "报告"]) expect(screen.getByRole("tab", { name: new RegExp(label) })).toBeInTheDocument();
+    for (const label of ["地图", "文件", "报告"]) expect(screen.getByRole("tab", { name: new RegExp(label) })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /计划/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /资产/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /设置/ })).not.toBeInTheDocument();
     expect(screen.getByText("qwen3-32b")).toBeInTheDocument();
@@ -251,15 +252,18 @@ describe("App Apple-style resizable workbench", () => {
       sessions: [{ id: "s-arch", projectId: "p1", name: "已归档分析", archived: true, updatedAt: nowIso(), state: { status: "reclaimed" } }],
       activeSessionId: "s-arch",
     });
+    usePlanStore.getState().applyChecklist({ plan: [{ step: "归档态不显示清单", status: "in_progress" }] });
     const v1 = render(<App autoBootstrap={false} />);
     const main = within(screen.getByRole("main"));
     expect(main.getByText("此对话已归档，无法继续交互")).toBeVisible();
+    expect(main.queryByRole("button", { name: "展开执行清单" })).not.toBeInTheDocument();
     expect(main.queryByPlaceholderText(/输入遥感分析指令/i)).not.toBeInTheDocument();
     await user.click(main.getByRole("button", { name: /取消归档/ }));
     expect(archiveSpy).toHaveBeenCalledWith("s-arch", false);
     v1.unmount();
 
-    // 内联审批 + 放大查看 + 侧栏收起顶部查看待审批
+    // 内联审批 + 放大查看 + 侧栏收起顶部查看待审批 + ChecklistDock 挂载
+    usePlanStore.getState().applyChecklist({ plan: [{ step: "生成水体掩膜", status: "in_progress" }] });
     useLayoutStore.getState().setSidebarCollapsed(true);
     useSessionStore.setState({
       sessions: [{ id: "s1", projectId: "p1", name: "s1", updatedAt: nowIso(), state: { status: "running", pendingUiCount: 1 } }],
@@ -267,6 +271,7 @@ describe("App Apple-style resizable workbench", () => {
     });
     const v2 = render(<App autoBootstrap={false} />);
     const chat = within(screen.getByRole("main"));
+    expect(chat.getByRole("button", { name: "展开执行清单" })).toHaveTextContent("生成水体掩膜");
     expect(chat.queryByRole("button", { name: "查看待审批" })).not.toBeInTheDocument();
     expect(chat.getByRole("status")).toHaveTextContent("思考中");
     act(() => useChatStore.setState({

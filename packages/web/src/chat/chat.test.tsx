@@ -1,14 +1,19 @@
+import { splitProposedPlanBlocks, type SessionEntry } from "@rspi/protocol";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { restApi } from "@/protocol/rest";
 import { useChatStore, type ToolCallState } from "@/stores/chat-store";
 import { useLayoutStore } from "@/stores/layout-store";
+import { usePlanStore } from "@/stores/plan-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useUiRequestStore } from "@/stores/ui-request-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
+import { ChecklistDock } from "./checklist-dock.js";
 import { Composer } from "./composer.js";
 import { MessageList, splitCompletedMarkdownBlocks } from "./message-list.js";
 import { ModelPickerPopover } from "./model-picker-popover.js";
+import { mergeSlashCommands } from "./slash-commands.js";
 import { registerToolCard, ToolCardHost } from "./tool-registry.js";
 
 describe("tool card registry & DefaultToolCard", () => {
@@ -57,7 +62,157 @@ describe("tool card registry & DefaultToolCard", () => {
 });
 
 describe("MessageList", () => {
-  beforeEach(() => { useChatStore.getState().reset(); });
+  beforeEach(() => {
+    useChatStore.getState().reset();
+    usePlanStore.getState().reset();
+    useSessionStore.setState({ activeSessionId: null, sessionState: null, draftCollaborationMode: "default", draftFocusRevision: 0 });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  test("跨文本块的方案在流式输出与历史回放时都只显示一张卡片", () => {
+    const blocks = [
+      { type: "text" as const, text: "前言\n<proposed_plan>" },
+      { type: "thinking" as const, thinking: "核实范围" },
+      { type: "text" as const, text: "提取水体" },
+    ];
+    useSessionStore.setState({ activeSessionId: "s1", sessionState: { status: "idle", collaborationMode: "plan" } });
+    useChatStore.setState({ items: [{ id: "a", kind: "assistant", timestamp: 1, isStreaming: true, blocks }] });
+    render(<MessageList />);
+    expect(screen.getByRole("region", { name: "分析方案" })).toHaveTextContent("提取水体");
+    expect(screen.queryByRole("button", { name: "批准并实施" })).toBeNull();
+    act(() => useChatStore.getState().hydrateEntries([{
+      type: "message", id: "m1", parentId: null, timestamp: new Date().toISOString(),
+      message: { role: "assistant", timestamp: 1, stopReason: "stop", content: [...blocks, { type: "text", text: "</proposed_plan>\n结语" }] },
+    } as SessionEntry]));
+    const card = screen.getByRole("region", { name: "分析方案" });
+    expect(card).toHaveTextContent("提取水体");
+    expect(within(card).getByRole("button", { name: "批准并实施" })).toBeVisible();
+    expect(screen.getByText("前言")).toBeVisible();
+    expect(screen.getByText("结语")).toBeVisible();
+    expect(screen.getByText("思考过程")).toBeVisible();
+  });
+
+  test("跨块围栏中的标签和未闭合的历史方案保留为原文", () => {
+    const blocks = ["~~~md", "<proposed_plan>\n示例\n</proposed_plan>", "~~~", "<proposed_plan>", "未完成"];
+    expect(splitProposedPlanBlocks(blocks)).toEqual(blocks.map((text) => [{ kind: "markdown", text }]));
+  });
+
+  test("忽略代码围栏内标签并支持流式未闭合方案渲染", () => {
+    const splitProposedPlanSegments = (text: string, streaming: boolean) => splitProposedPlanBlocks([text], streaming)[0];
+    const fenced = "说明：\n```md\n<proposed_plan>\n示例\n</proposed_plan>\n```\n<proposed_plan>\n## 目标\n提取水体\n```xml\n</proposed_plan>\n```\n## 步骤\n1. 勘查\n</proposed_plan>\n结语";
+    expect(splitProposedPlanSegments(fenced, false)).toEqual([
+      { kind: "markdown", text: "说明：\n```md\n<proposed_plan>\n示例\n</proposed_plan>\n```" },
+      { kind: "plan", text: "## 目标\n提取水体\n```xml\n</proposed_plan>\n```\n## 步骤\n1. 勘查", streaming: false },
+      { kind: "markdown", text: "结语" },
+    ]);
+
+    const streaming = "先梳理一下：\n<proposed_plan>\n## 目标\n持续输出中";
+    expect(splitProposedPlanSegments(streaming, true)).toEqual([
+      { kind: "markdown", text: "先梳理一下：" },
+      { kind: "plan", text: "## 目标\n持续输出中", streaming: true },
+    ]);
+    expect(splitProposedPlanSegments(streaming, false)).toEqual([
+      { kind: "markdown", text: streaming },
+    ]);
+
+    // 行首内联反引号（如 ```geo_inspect``` 已完成）出现在 <proposed_plan> 之前或内部时，不得误判为代码围栏
+    const inlineBefore = "```geo_inspect``` 已完成\n<proposed_plan>\n## 目标\n提取水体\n</proposed_plan>";
+    expect(splitProposedPlanSegments(inlineBefore, false)).toEqual([
+      { kind: "markdown", text: "```geo_inspect``` 已完成" },
+      { kind: "plan", text: "## 目标\n提取水体", streaming: false },
+    ]);
+    const inlineInside = "<proposed_plan>\n```NDVI``` 阈值设为 0.2\n</proposed_plan>\n收尾";
+    expect(splitProposedPlanSegments(inlineInside, false)).toEqual([
+      { kind: "plan", text: "```NDVI``` 阈值设为 0.2", streaming: false },
+      { kind: "markdown", text: "收尾" },
+    ]);
+  });
+
+  test("ProposedPlanCard 在规划态最新非流式助手消息展示操作栏，支持继续修改与批准并实施", async () => {
+    const user = userEvent.setup();
+    const approveSpy = vi.spyOn(useSessionStore.getState(), "approveProposedPlan").mockResolvedValue(true);
+    useSessionStore.setState({ activeSessionId: "s1", sessionState: { status: "idle", collaborationMode: "plan" }, draftFocusRevision: 0 });
+    useChatStore.setState({
+      items: [
+        {
+          id: "a-plan", kind: "assistant", timestamp: 2000, isStreaming: false,
+          blocks: [{ type: "text", text: "方案如下：\n<proposed_plan>\n## 目标\n提取湖泊水体面积\n</proposed_plan>" }],
+        },
+      ],
+    });
+
+    const { rerender } = render(<MessageList />);
+    const card = screen.getByRole("region", { name: "分析方案" });
+    expect(within(card).getByText("提取湖泊水体面积")).toBeVisible();
+    await user.click(within(card).getByRole("button", { name: "批准并实施" }));
+    expect(approveSpy).toHaveBeenCalledTimes(1);
+
+    await user.click(within(card).getByRole("button", { name: "继续修改" }));
+    expect(usePlanStore.getState().dismissedPlanIds["a-plan"]).toBe(true);
+    expect(useSessionStore.getState().draftFocusRevision).toBe(1);
+    expect(within(card).queryByRole("button", { name: "批准并实施" })).toBeNull();
+
+    // 归档只读、非规划模式、运行中或 error/aborted/toolUse 结束消息均不显示操作栏
+    act(() => usePlanStore.getState().resetSessionPlan());
+    rerender(<MessageList readOnly />);
+    expect(screen.queryByRole("button", { name: "批准并实施" })).toBeNull();
+    act(() => useSessionStore.setState({ sessionState: { status: "running", collaborationMode: "plan" } }));
+    rerender(<MessageList />);
+    expect(screen.queryByRole("button", { name: "批准并实施" })).toBeNull();
+    for (const stopReason of ["error", "aborted", "toolUse"] as const) {
+      act(() => {
+        useSessionStore.setState({ sessionState: { status: "idle", collaborationMode: "plan" } });
+        useChatStore.setState({
+          items: [{
+            id: `a-${stopReason}`, kind: "assistant", timestamp: 2001, isStreaming: false, stopReason,
+            blocks: [{ type: "text", text: "<proposed_plan>\n## 方案\n内容\n</proposed_plan>" }],
+          }],
+        });
+      });
+      rerender(<MessageList />);
+      expect(screen.queryByRole("button", { name: "批准并实施" })).toBeNull();
+    }
+    act(() => {
+      useSessionStore.setState({ sessionState: { status: "idle", collaborationMode: "default" } });
+      useChatStore.setState({
+        items: [{
+          id: "a-default", kind: "assistant", timestamp: 2002, isStreaming: false, stopReason: "stop",
+          blocks: [{ type: "text", text: "<proposed_plan>\n## 方案\n内容\n</proposed_plan>" }],
+        }],
+      });
+    });
+    rerender(<MessageList />);
+    expect(screen.queryByRole("button", { name: "批准并实施" })).toBeNull();
+  });
+
+  test("ChecklistDock 默认折叠为单行进度条并支持展开查看全部步骤与说明", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<ChecklistDock />);
+    expect(container).toBeEmptyDOMElement();
+
+    act(() => usePlanStore.getState().applyChecklist({
+      explanation: "先核对 CRS 再算指数",
+      plan: [
+        { step: "读取元数据", status: "completed" },
+        { step: "计算 MNDWI", status: "in_progress" },
+        { step: "导出结果报告", status: "pending" },
+      ],
+    }));
+
+    const trigger = screen.getByRole("button", { name: "展开执行清单" });
+    expect(trigger).toHaveTextContent("计算 MNDWI");
+    expect(trigger).toHaveTextContent("1/3");
+    await user.click(trigger);
+    expect(screen.getByText("先核对 CRS 再算指数")).toBeVisible();
+    expect(screen.getByText("读取元数据")).toBeVisible();
+    expect(screen.getByText("导出结果报告")).toBeVisible();
+
+    act(() => usePlanStore.getState().applyChecklist({
+      plan: [{ step: "读取元数据", status: "completed" }],
+    }));
+    expect(screen.getByRole("button", { name: "展开执行清单" })).toHaveTextContent("全部步骤已完成");
+    expect(screen.getByRole("button", { name: "展开执行清单" })).toHaveTextContent("1/1");
+  });
 
   test("splitCompletedMarkdownBlocks 仅在非代码块/非表格空白行处冻结已完成块", () => {
     const md = "第一段结论\n\n```python\na = 1\n\nb = 2\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n尾段进行中";
@@ -126,11 +281,28 @@ describe("Composer & Slash Command Popover", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); });
 
-  test("斜杠命令面板、过滤/回填/失败保留、未知命令阻止、Tab 回填与 editorPrefill", async () => {
+  test("斜杠命令面板、全量命令统一回填不自动发送、失败保留、未知命令阻止与 editorPrefill", async () => {
     const user = userEvent.setup();
     const onSend = vi.fn(async () => true), onCompact = vi.fn(async () => true);
+    const merged = mergeSlashCommands([{ name: "skill:ndvi", description: "计算 NDVI", source: "skill" }]);
+    expect(merged.every((c) => c.mode === "prefill")).toBe(true);
+    expect(merged.find((c) => c.name === "plan")?.argHint).toBe("[on|off|任务描述]");
+    expect(merged.find((c) => c.name === "yolo")?.argHint).toBe("[on|off|default]");
+
     useUiRequestStore.getState().receiveRequest({ type: "extension_ui_request", id: "pf", method: "set_editor_text", text: "/plan 洪水分析" });
-    render(<Composer isRunning={false} disabled={false} slashCommands={[{ name: "plan", description: "生成计划", source: "skill" }]} onSend={onSend} onCompact={onCompact} onAbort={() => {}} />);
+    render(
+      <Composer
+        isRunning={false}
+        disabled={false}
+        slashCommands={[
+          { name: "plan", description: "生成计划", source: "skill" },
+          { name: "skill:ndvi", description: "计算 NDVI", source: "skill" },
+        ]}
+        onSend={onSend}
+        onCompact={onCompact}
+        onAbort={() => {}}
+      />,
+    );
     const input = screen.getByRole("textbox");
     expect(input).toHaveValue("/plan 洪水分析");
     expect(screen.queryByRole("button", { name: "/plan" })).not.toBeInTheDocument();
@@ -144,42 +316,112 @@ describe("Composer & Slash Command Popover", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 
+    // /pl{Enter} 仅回填 "/plan " 并收起菜单，再按 Enter 才发送无参 /plan
     await user.clear(input);
     await user.type(input, "/pl{Enter}");
-    expect(onSend).toHaveBeenCalledWith({ text: "/plan" });
+    expect(input).toHaveValue("/plan ");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/plan" });
+    expect(input).toHaveValue("");
 
-    await user.type(input, "/co{Enter}");
-    expect(input).toHaveValue("/compact ");
-    await user.type(input, "保留坐标系信息{Enter}");
-    expect(onCompact).toHaveBeenCalledWith("保留坐标系信息");
-
-    await user.type(input, "/unknown_cmd{Enter}");
+    // /plan{Enter} 仅回填，支持继续追加 on
+    await user.type(input, "/plan{Enter}");
+    expect(input).toHaveValue("/plan ");
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(input).toHaveValue("/unknown_cmd");
+    await user.type(input, "on{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/plan on" });
 
-    await user.clear(input);
+    // 点击 /plan 菜单项仅回填，支持继续追加 off
+    await user.type(input, "/");
+    await user.click(screen.getByRole("option", { name: /\/plan/ }));
+    expect(input).toHaveValue("/plan ");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    await user.type(input, "off{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/plan off" });
+
+    // Tab 回填 /plan，支持追加任务描述后发送
     await user.type(input, "/plan");
     await user.keyboard("{Tab}");
     expect(input).toHaveValue("/plan ");
+    expect(onSend).toHaveBeenCalledTimes(3);
+    await user.type(input, "分析洪水变化{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/plan 分析洪水变化" });
 
+    // /yolo 回填并支持带参与无参发送
+    await user.type(input, "/yo{Enter}");
+    expect(input).toHaveValue("/yolo ");
+    expect(onSend).toHaveBeenCalledTimes(4);
+    await user.type(input, "on{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/yolo on" });
+
+    await user.type(input, "/");
+    await user.click(screen.getByRole("option", { name: /\/yolo/ }));
+    expect(input).toHaveValue("/yolo ");
+    expect(onSend).toHaveBeenCalledTimes(5);
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/yolo" });
+
+    // /compact 回填并支持带参与无参发送
+    await user.type(input, "/co{Enter}");
+    expect(input).toHaveValue("/compact ");
+    expect(onCompact).not.toHaveBeenCalled();
+    await user.type(input, "保留坐标系信息{Enter}");
+    expect(onCompact).toHaveBeenLastCalledWith("保留坐标系信息");
+
+    await user.type(input, "/compact{Enter}");
+    expect(input).toHaveValue("/compact ");
+    expect(onCompact).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Enter}");
+    expect(onCompact).toHaveBeenLastCalledWith(undefined);
+
+    // /memory 回填并支持带参与无参发送
+    await user.type(input, "/me{Enter}");
+    expect(input).toHaveValue("/memory ");
+    expect(onSend).toHaveBeenCalledTimes(6);
+    await user.type(input, "datasets.md{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/memory datasets.md" });
+
+    await user.type(input, "/memory{Enter}");
+    expect(input).toHaveValue("/memory ");
+    expect(onSend).toHaveBeenCalledTimes(7);
+    await user.keyboard("{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/memory" });
+
+    // 动态技能命令仅回填，支持追加参数
+    await user.type(input, "/nd{Enter}");
+    expect(input).toHaveValue("/skill:ndvi ");
+    expect(onSend).toHaveBeenCalledTimes(8);
+    await user.type(input, "scene.tif{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/skill:ndvi scene.tif" });
+
+    // 未知命令阻止发送并保留原输入
+    await user.type(input, "/unknown_cmd{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(9);
+    expect(input).toHaveValue("/unknown_cmd");
+
+    // 发送失败保留草稿
     onSend.mockResolvedValueOnce(false);
     await user.clear(input);
-    await user.type(input, "/pl{Enter}");
-    expect(input).toHaveValue("/plan");
+    await user.type(input, "/pl{Enter}on{Enter}");
+    expect(onSend).toHaveBeenLastCalledWith({ text: "/plan on" });
+    expect(input).toHaveValue("/plan on");
   });
 
   test.each([
-    { source: "edit", submitted: "正在发送", expected: "正在发送" },
-    { source: "prefill", submitted: "正在发送", expected: "正在发送" },
-    { source: "edit", submitted: "/pl", expected: "/plan" },
-    { source: "prefill", submitted: "/pl", expected: "/plan" },
-  ])("发送 $submitted 后保留等待期间的草稿 $source", async ({ source, submitted, expected }) => {
+    { source: "edit", typed: "正在发送{Enter}", expected: "正在发送" },
+    { source: "prefill", typed: "正在发送{Enter}", expected: "正在发送" },
+    { source: "edit", typed: "/pl{Enter}{Enter}", expected: "/plan" },
+    { source: "prefill", typed: "/pl{Enter}on{Enter}", expected: "/plan on" },
+  ])("发送 $expected 后保留等待期间的草稿 $source", async ({ source, typed, expected }) => {
     const user = userEvent.setup();
     let finishSend!: (ok: boolean) => void;
     const onSend = vi.fn(() => new Promise<boolean>((r) => { finishSend = r; }));
     render(<Composer isRunning={false} isDormant disabled={false} onSend={onSend} onAbort={() => {}} />);
     const input = screen.getByRole("textbox");
-    await user.type(input, `${submitted}{Enter}`);
+    await user.type(input, typed);
     expect(onSend).toHaveBeenCalledWith({ text: expected });
     if (source === "edit") { await user.clear(input); await user.type(input, "后续草稿"); }
     else act(() => useUiRequestStore.getState().receiveRequest({ type: "extension_ui_request", method: "set_editor_text", id: "next", text: "后续草稿" }));
@@ -270,6 +512,43 @@ describe("Composer & Slash Command Popover", () => {
     await act(async () => rejUp(new Error("disk full")));
     expect(invSpy).not.toHaveBeenCalled();
     expect(useUiRequestStore.getState().notifications).toEqual([]);
+  });
+
+  test("规划模式按钮、Shift+Tab 切换（菜单打开时不触发）与过滤 rspi-mode 状态徽章", async () => {
+    const user = userEvent.setup();
+    const onSelectCollab = vi.fn(async () => true);
+    useUiRequestStore.getState().receiveRequest({ type: "extension_ui_request", id: "st-mode", method: "setStatus", statusKey: "rspi-mode", statusText: "规划模式" });
+    useUiRequestStore.getState().receiveRequest({ type: "extension_ui_request", id: "st-other", method: "setStatus", statusKey: "other", statusText: "已挂载数据" });
+
+    const { rerender } = render(
+      <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s1" collaborationMode="default"
+        onSelectCollaborationMode={onSelectCollab} onSend={vi.fn(async () => true)} onAbort={vi.fn()} />,
+    );
+    const planBtn = screen.getByRole("button", { name: "规划模式" });
+    expect(planBtn).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("已挂载数据")).toBeVisible();
+    // rspi-mode 徽章已过滤，页面仅保留工具栏按钮上的「规划模式」
+    expect(screen.getAllByText("规划模式")).toHaveLength(1);
+
+    await user.click(planBtn);
+    expect(onSelectCollab).toHaveBeenLastCalledWith("plan");
+
+    rerender(
+      <Composer isRunning={false} disabled={false} projectId="p1" sessionId="s1" collaborationMode="plan"
+        onSelectCollaborationMode={onSelectCollab} onSend={vi.fn(async () => true)} onAbort={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "规划模式" })).toHaveAttribute("aria-pressed", "true");
+    const ta = screen.getByRole("textbox");
+    ta.focus();
+    fireEvent.keyDown(ta, { key: "Tab", shiftKey: true });
+    expect(onSelectCollab).toHaveBeenLastCalledWith("default");
+
+    // 快捷命令菜单打开时，Shift+Tab 不应切换规划模式
+    onSelectCollab.mockClear();
+    await user.type(ta, "/");
+    expect(screen.getByRole("listbox", { name: "快捷命令列表" })).toBeVisible();
+    fireEvent.keyDown(ta, { key: "Tab", shiftKey: true });
+    expect(onSelectCollab).not.toHaveBeenCalled();
   });
 });
 

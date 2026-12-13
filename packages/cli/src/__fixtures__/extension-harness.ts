@@ -27,7 +27,7 @@ export function extensionHarness(factory: ExtensionFactory | ExtensionFactory[],
     appendEntry(customType: string, data: unknown) { entries.push({ id: String(entries.length + 1), parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString(), type: "custom", customType, data }); },
     getActiveTools: () => [], getAllTools: () => Array.from(annotations, ([name, a]) => ({ name, annotations: a })), setActiveTools: vi.fn(), sendUserMessage: vi.fn(),
   };
-  const ui = { select: vi.fn(async () => "执行"), confirm: vi.fn(async () => true), notify: vi.fn(), setStatus: vi.fn() };
+  const ui = { select: vi.fn(async () => "执行"), confirm: vi.fn(async () => true), input: vi.fn(), editor: vi.fn(), notify: vi.fn(), setStatus: vi.fn() };
   const ctx = { cwd, hasUI: true, mode: "rpc", isProjectTrusted: () => false, isIdle: () => true, ui, sessionManager: { getBranch: () => entries.slice(), getEntries: () => entries.slice(), getSessionId: () => "session", getLeafId: () => entries.at(-1)?.id } } as unknown as ExtensionToolContext;
   for (const install of Array.isArray(factory) ? factory : [factory]) install(api as unknown as ExtensionAPI);
   return {
