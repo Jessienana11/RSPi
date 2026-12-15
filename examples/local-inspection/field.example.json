@@ -1,0 +1,22 @@
+{
+  "task_id": "field_demo",
+  "image_id": "FAIR1M_2877",
+  "image_uri": "2877.png",
+  "question": "定位指定区域内检测框最大的足球场，并提供同一目标的非空、不触及裁剪边缘的轮廓。",
+  "task_type": "single_object_box",
+  "constraints": {
+    "region": [
+      5650,
+      5050,
+      6000,
+      5440
+    ],
+    "label": "soccer field",
+    "mask_must_not_touch_boundary": true
+  },
+  "budgets": {
+    "max_steps": 22,
+    "max_cu": 60,
+    "max_pixels": 3000000
+  }
+}

@@ -182,6 +182,7 @@ pnpm --filter @rspi/geo bench:raster /absolute/path/to/uint16.tif       # 须先
 
 ## 相关文档
 
+- [可选场景示例 · 主动局部精查与外部 MCP 接入](./examples/local-inspection/README.md)
 - [全局架构设计](./docs/architecture.md)
 - [前端界面设计规范](./DESIGN.md)
 - [阶段 3 联调与影像验证记录（归档）](./docs/archive/stage3/verification.md)
