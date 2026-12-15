@@ -10,6 +10,7 @@
     "build": "pnpm -r run build",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/web/tsconfig.json",
     "test": "pnpm --filter @rspi/cli... run build && vitest run --passWithNoTests",
+    "test:examples": "pnpm --filter @rspi/core run build && python3 -m unittest discover -s examples/local-inspection && node --test --test-isolation=none examples/local-inspection/*.test.mjs",
     "dev:server": "pnpm --filter @rspi/cli... run build && pnpm --filter @rspi/server run dev",
     "dev:web": "pnpm --filter @rspi/web run dev",
     "rspi": "node packages/cli/dist/bin.js"
