@@ -8,7 +8,7 @@ import { inflateSync } from "node:zlib";
 import { getAsset, getAssetFiles, setSessionCollaborationMode } from "../../packages/core/dist/index.js";
 import { currentTask, saveTask } from "../../packages/core/dist/task-store.js";
 import registerImageInspection from "./inspect-image.mjs";
-import publishInspectionEvidence, { maskPreview } from "./publish-evidence.mjs";
+import publishInspectionEvidence, { inspectionReport, maskPreview } from "./publish-evidence.mjs";
 
 const sessionId = "0123456789abcdef0123456789abcdef";
 
@@ -320,4 +320,15 @@ test("skips registration inside subagent worker processes", (t) => {
     registerCommand: () => { registered = true; },
   });
   assert.equal(registered, false);
+});
+
+test("bound report uses only registered evidence and optional real previews", () => {
+  const report = (payload, preview) =>
+    inspectionReport({ answer: { payload } }, "t-7", "a8", preview, [{ tool: "detector" }]);
+  const empty = report({ type: "boxes", boxes: [] });
+  assert.match(empty.summary, /0 /);
+  assert.deepEqual(empty.views, []);
+  assert.deepEqual(empty.findings[0].assets, ["a8"]);
+  assert.deepEqual(report({ type: "box", bbox: [1, 2, 3, 4] }, "a9").views, ["a9"]);
+  assert.match(report({ type: "count", count: 26 }).summary, /26/);
 });

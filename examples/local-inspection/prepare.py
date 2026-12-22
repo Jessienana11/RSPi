@@ -132,6 +132,21 @@ def prepare(
     if "task_contract" in source:
         config["task_contract"] = _validate_task_contract(source["task_contract"], roots)
 
+    guided = source.get("guided_task")
+    if "guided_task" in source:
+        if not isinstance(guided, str) or not guided or "task_contract" not in config:
+            raise ValueError("guided_task requires a named profile and a task_contract")
+        if not (service_root / "active_inspect/mcp_runtime/guided.py").is_file():
+            raise ValueError("guided_task requires a compatible STAR service")
+        task = config["task_contract"]
+        if task["task_type"] not in ("region_detection", "single_object_box", "counting"):
+            raise ValueError("unsupported guided task type")
+        if not (task.get("constraints") or {}).get("region"):
+            raise ValueError("guided_task requires a region")
+        if any(name.startswith("road_") for name in names) or "active_inspect.tools.road_network" in config.get("tool_plugins", []):
+            raise ValueError("guided_task only supports local inspection")
+        config["guided_task"] = guided
+
     config["tools"] = {}
     for name in names:
         tool_cfg = copy.deepcopy(source_tools[name])
@@ -206,8 +221,8 @@ def prepare(
                         "--threads",
                         str(threads),
                     ],
-                    "exposure": "deferred",
-                    "toolExposure": {
+                    "exposure": "direct" if guided else "deferred",
+                    "toolExposure": {} if guided else {
                         n: "direct"
                         for n in (
                             "rs_algorithm_catalog",
@@ -244,7 +259,8 @@ def prepare(
     )
     # Place scenario instructions in project-scoped .pi/APPEND_SYSTEM.md so RSPi's
     # project trust boundary applies and rspi doctor does not flag a legacy global file.
-    write_text_private(project_pi_dir / "APPEND_SYSTEM.md", (HERE / "SCENARIO.md").read_text(encoding="utf-8"))
+    instructions = "GUIDED.md" if guided else "SCENARIO.md"
+    write_text_private(project_pi_dir / "APPEND_SYSTEM.md", (HERE / instructions).read_text(encoding="utf-8"))
     write_json(
         workspace / "integration.json",
         {

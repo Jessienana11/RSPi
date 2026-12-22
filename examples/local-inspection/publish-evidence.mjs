@@ -257,6 +257,27 @@ async function publishInspection(pi, ctx, sessionId, toolCallId) {
     previewAssetId,
     manifestPath,
     cost: run.summary.cost,
+    ...(run.summary.task?.meta?.task_contract_sha256 && run.summary.status === "completed"
+      ? { reportArgs: inspectionReport(run.summary, active.taskId, record.assetId, previewAssetId, run.evidence) }
+      : {}),
+  };
+}
+
+export function inspectionReport(summary, taskId, evidenceId, previewId, evidence) {
+  const payload = summary.answer?.payload;
+  let result;
+  if (payload?.type === "boxes" && Array.isArray(payload.boxes)) result = "提交 " + payload.boxes.length + " 个检测框";
+  else if (payload?.type === "count") result = "合并计数为 " + payload.count;
+  else if (payload?.type === "box" && Array.isArray(payload.bbox)) result = "原图像素框为 [" + payload.bbox.join(", ") + "]";
+  else result = "已归档局部精查结果";
+  return {
+    taskId,
+    title: "主动局部精查结果",
+    summary: result,
+    findings: [{ text: result, status: "observed", assets: [evidenceId] }],
+    methods: [...new Set(evidence.map((item) => item.tool))],
+    limitations: ["协议校验只确认提交与证据相符，精度需要独立标注验证。"],
+    views: previewId ? [previewId] : [],
   };
 }
 

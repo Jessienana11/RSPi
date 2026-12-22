@@ -52,6 +52,34 @@ class PreparationTests(unittest.TestCase):
             **kw,
         )
 
+    def test_guided_mode_requires_binding_and_compatible_service(self):
+        self.source["guided_task"] = "largest_field"
+        self.config.write_text(json.dumps(self.source), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "task_contract"):
+            self.run_prepare()
+        image = self.data / "field.png"
+        image.touch()
+        self.bound_source(image)
+        with self.assertRaisesRegex(ValueError, "compatible STAR"):
+            self.run_prepare()
+        self.assertFalse(self.workspace.exists())
+
+    def test_guided_mode_is_project_scoped(self):
+        image = self.data / "field.png"
+        image.touch()
+        self.source["guided_task"] = "largest_field"
+        (self.service / "active_inspect/mcp_runtime/guided.py").touch()
+        self.bound_source(image)
+        self.run_prepare()
+        local = self.workspace / ".rspi"
+        server = json.loads((local / "mcp.json").read_text())["mcpServers"]["local-inspection"]
+        self.assertEqual(server["exposure"], "direct")
+        self.assertEqual(server["toolExposure"], {})
+        cfg = json.loads((local / "algorithm-service.json").read_text())
+        self.assertEqual(cfg["guided_task"], "largest_field")
+        self.assertTrue(cfg["require_answer_validation"])
+        self.assertIn("rs_submit_result", (self.workspace / ".pi/APPEND_SYSTEM.md").read_text(encoding="utf-8"))
+
     def bound_source(self, image, **overrides):
         task = {
             "image_uri": str(image),
