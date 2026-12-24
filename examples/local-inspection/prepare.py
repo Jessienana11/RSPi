@@ -134,8 +134,9 @@ def prepare(
 
     guided = source.get("guided_task")
     if "guided_task" in source:
-        if not isinstance(guided, str) or not guided or "task_contract" not in config:
+        if not isinstance(guided, str) or not guided.strip() or "task_contract" not in config:
             raise ValueError("guided_task requires a named profile and a task_contract")
+        guided = guided.strip()
         if not (service_root / "active_inspect/mcp_runtime/guided.py").is_file():
             raise ValueError("guided_task requires a compatible STAR service")
         task = config["task_contract"]
@@ -143,7 +144,12 @@ def prepare(
             raise ValueError("unsupported guided task type")
         if not (task.get("constraints") or {}).get("region"):
             raise ValueError("guided_task requires a region")
-        if any(name.startswith("road_") for name in names) or "active_inspect.tools.road_network" in config.get("tool_plugins", []):
+        tool_plugins = config.get("tool_plugins")
+        if tool_plugins is not None and (
+            not isinstance(tool_plugins, list) or not all(isinstance(p, str) for p in tool_plugins)
+        ):
+            raise ValueError("external service configuration has invalid tool_plugins")
+        if any(name.startswith("road_") for name in names) or "active_inspect.tools.road_network" in (tool_plugins or []):
             raise ValueError("guided_task only supports local inspection")
         config["guided_task"] = guided
 
@@ -253,7 +259,7 @@ def prepare(
         agent_dir / "rspi.json",
         {
             "language": "zh-CN",
-            "web": {"dataRoots": roots},
+            "web": {"dataRoots": [] if (guided and not inspect_image) else roots},
             "subagent": {"maxTasks": 1, "maxConcurrency": 1},
         },
     )

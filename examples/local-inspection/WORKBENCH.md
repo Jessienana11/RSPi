@@ -28,11 +28,11 @@ CONFIG="$RUN/bound.json"
 python3 - "$SERVICE/mcp/configs/local.json" "$EX/field.example.json" "$IMAGES" "$CONFIG" <<'PY'
 import json, pathlib, sys
 source, example, images, output = map(pathlib.Path, sys.argv[1:])
-cfg = json.loads(source.read_text())
-task = json.loads(example.read_text())
+cfg = json.loads(source.read_text(encoding="utf-8"))
+task = json.loads(example.read_text(encoding="utf-8"))
 task["image_uri"] = str((images / "2877.png").resolve(strict=True))
 cfg.update(guided_task="largest_field", task_contract=task)
-output.write_text(json.dumps(cfg, ensure_ascii=False))
+output.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 output.chmod(0o600)
 PY
 python3 "$EX/prepare.py" --workspace "$WS" --service-root "$SERVICE" \
@@ -42,7 +42,7 @@ python3 "$EX/prepare.py" --workspace "$WS" --service-root "$SERVICE" \
 printf '工作区 %s\n' "$WS"
 cd "$WS"
 PI_CODING_AGENT_DIR="$WS/.rspi" node "$REPO/packages/cli/dist/bin.js" web \
-  --host 127.0.0.1 --port 18768 --no-open --data-root "$WS"
+  --host 127.0.0.1 --port 18768 --no-open --max-sessions 1 --data-root "$WS"
 ```
 
 远程运行时转发工作台端口。进入工作台，添加上面打印的工作区，核对项目内容和信任设置，在设置中选择已授权模型。确认 local-inspection 已连接后，在默认模式发出任务。
@@ -68,5 +68,5 @@ PI_CODING_AGENT_DIR="$WS/.rspi" node "$REPO/packages/cli/dist/bin.js" web \
 
 1. 查看会话里的裁剪、检测、条件补查或分割及 `rs_submit_result`。模型的文字回复不能代替工具回执。
 2. 核对 `outputs/local-inspection/sessions/<id>/answer_checks.jsonl` 最后一次 valid 为真，`run_summary.json` 的 status 为 completed，答案引用同一会话的真实成功动作。零框也必须有检测回执。计数需同时核对原生覆盖率和合并计数。
-3. 开启归档后核对 `outputs/<task-id>/manifest.json`、`report.md` 和 `active-inspection/<id>/evidence.json`。只有归档返回真实预览图时才把它作为图像引用。未生成报告或原生状态为 partial 时按未通过记录。
+3. 开启归档后核对 `outputs/<task-id>/manifest.json`、`report.md` 和 `active-inspection/<id>/evidence.json`。绑定任务需由 STAR 服务在 `run_summary.json` 中写入 `task.meta.task_contract_sha256`，`asset_publish_inspection_evidence` 才会在 `status` 为 `completed` 时返回可直接传给 `report_write` 的 `reportArgs`。只有归档返回真实预览图时才把它作为图像引用。未生成报告或原生状态为 partial 时按未通过记录。
 4. 精度使用独立标注计算。运行成功和零检出提交成功都不代表目标识别正确。
